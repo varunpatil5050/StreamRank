@@ -1,0 +1,9 @@
+{
+  "permissions": {
+    "allow": [
+      "WebSearch",
+      "mcp__visualize__read_me",
+      "Bash(python3 -c ' *)"
+    ]
+  }
+}

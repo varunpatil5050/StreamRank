@@ -1,0 +1,80 @@
+{
+  "raw": {
+    "big_matrix.csv": {
+      "sha256": "4ee1a72ff9ce4e86ef50525da9dfd7aefcefa717b37c9d570010f689c42f4ef9",
+      "bytes": 1083521226
+    },
+    "item_categories.csv": {
+      "sha256": "b8b8330387cd69659ff6b35b9b69bb35303196a5264d5d7743e92ae8e19cd15e",
+      "bytes": 113130
+    },
+    "item_daily_features.csv": {
+      "sha256": "45943d63c44652b6403f3a4f78c7225e1afe7916bab17d9a674d7979245e085b",
+      "bytes": 85855213
+    },
+    "kuairec_caption_category.csv": {
+      "sha256": "08f6ec40059c5a7ecdcebf615d080d9cf8f59f9497f6d66e8d5ccabdc7cab2d9",
+      "bytes": 1964578
+    },
+    "small_matrix.csv": {
+      "sha256": "6b601cd38b2600d8734b4aede309ad73d1e201fdc4bd76d4bc7d2534793d7d15",
+      "bytes": 406155844
+    },
+    "social_network.csv": {
+      "sha256": "92a65bc4190778f737619167bf46d920d935e4666b93101c963647c35a80c6a6",
+      "bytes": 6910
+    },
+    "user_features.csv": {
+      "sha256": "c03ce5c6e90c50407b45585bde983db3079492346f7fa676d860777abfd783f4",
+      "bytes": 744174
+    }
+  },
+  "processed": {
+    "interactions.parquet": {
+      "sha256": "f4c452dd0055d55b8b7e1b6e57eefc3bd350afc8e33ffd5fae7fb3559e1dafd8",
+      "bytes": 192149257
+    },
+    "item_categories.parquet": {
+      "sha256": "f9016e8ecc8db8fd13a624ad51acdc1ab5463427e9b797b1c8e04ca93363a611",
+      "bytes": 32560
+    },
+    "item_daily_features.parquet": {
+      "sha256": "e6246483d4b7e02d8078dc5ba814f1541f70e01e11754615ef149e7997facac9",
+      "bytes": 21794522
+    },
+    "small_matrix.parquet": {
+      "sha256": "60c095f536af49c21d97d7d30a237646d0ccf1c15c90c35bf3b5c20c5675ca2d",
+      "bytes": 79008702
+    },
+    "user_features.parquet": {
+      "sha256": "0f0a523048970948d16129e90a159eea2ae28b94db4fbcc23dffa5e057f7db90",
+      "bytes": 111308
+    }
+  },
+  "ingest_report": {
+    "raw_dir": "data/raw/KuaiRec 2.0/data",
+    "files": {
+      "interactions.parquet": {
+        "rows_raw": 12530806,
+        "rows_dropped_bad_ts": 0,
+        "rows_dropped_bad_watch_ratio": 0,
+        "rows_kept": 12530806
+      },
+      "small_matrix.parquet": {
+        "rows_raw": 4676570,
+        "rows_dropped_bad_ts": 0,
+        "rows_dropped_bad_watch_ratio": 0,
+        "rows_kept": 4676570
+      },
+      "item_categories.parquet": {
+        "rows_kept": 10728
+      },
+      "item_daily_features.parquet": {
+        "rows_kept": 343341
+      },
+      "user_features.parquet": {
+        "rows_kept": 7176
+      }
+    }
+  }
+}

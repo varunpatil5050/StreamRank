@@ -1,0 +1,72 @@
+# StreamRank — one command per pipeline stage (MASTER_SPEC rule 9: reproducibility)
+.PHONY: up down data eda train-retrieval index train-ranker train-baseline serve replay \
+        eval-retrieval eval-ranking ope ab-sim latency drift demo test lint
+
+up:            ## infra: kafka, redis, postgres, mlflow, prometheus, grafana
+	docker compose up -d
+
+down:
+	docker compose down
+
+data:          ## ingest KuaiRec -> parquet + chronological split (asserts no leakage)
+	python -m streamrank.data.ingest --config config/data.yaml
+	python -m streamrank.data.split --config config/data.yaml
+
+eda:
+	python -m streamrank.data.eda --out artifacts/eda/
+
+download:      ## fetch KuaiRec from Zenodo into data/raw/
+	mkdir -p data/raw && cd data/raw && \
+	curl -L --retry 3 -o KuaiRec.zip https://zenodo.org/records/18164998/files/KuaiRec.zip && \
+	unzip -o -q KuaiRec.zip
+
+migrate:       ## apply db/*.sql to the compose postgres
+	for f in db/*.sql; do docker compose exec -T postgres psql -U streamrank -d streamrank -v ON_ERROR_STOP=1 -f - < $$f; done
+
+baseline-table: ## Phase 0 acceptance: metrics harness on random + baselines
+	python -m streamrank.metrics.harness --out artifacts/phase0_baseline_table.md
+
+train-retrieval:
+	python -m streamrank.retrieval.train --config config/retrieval.yaml
+
+index:         ## export item embeddings -> FAISS IVF-PQ sweep + recall/latency/size curves
+	python -m streamrank.retrieval.build_index --config config/retrieval.yaml
+
+train-baseline:
+	python -m streamrank.ranking.train_lgbm --config config/ranking.yaml
+
+train-ranker:
+	python -m streamrank.ranking.train_seqrank --config config/ranking.yaml
+
+serve:
+	uvicorn streamrank.serving.app:app --host 0.0.0.0 --port 8000
+
+replay:        ## replay logged interactions through Kafka (speed x60 default)
+	python -m streamrank.streaming.replay --speed 60
+
+eval-retrieval:
+	python -m streamrank.eval.retrieval --split test --k 100 500
+
+eval-ranking:
+	python -m streamrank.eval.ranking --split test --candidates oracle funnel
+
+ope:
+	python -m streamrank.eval.ope --estimators ips snips dr --bootstrap 1000
+
+ab-sim:
+	python -m streamrank.eval.ab_sim --a static --b bandit --users small-matrix --bootstrap 1000
+
+latency:
+	python -m streamrank.eval.latency --requests 2000 --concurrency 16
+
+drift:
+	python -m streamrank.eval.drift --window 1d --report artifacts/drift_report.md
+
+demo:
+	streamlit run demo/app.py
+
+test:
+	pytest tests/ -q
+
+lint:
+	ruff check src/ tests/

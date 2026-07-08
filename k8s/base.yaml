@@ -1,0 +1,15 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: streamrank
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: streamrank-config
+  namespace: streamrank
+data:
+  REDIS_URL: redis://redis.streamrank.svc.cluster.local:6379/0
+  KAFKA_BOOTSTRAP: kafka.streamrank.svc.cluster.local:9092
+  MODEL_DIR: /models
+  LOG_LEVEL: info

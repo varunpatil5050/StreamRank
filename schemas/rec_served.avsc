@@ -1,0 +1,35 @@
+{
+  "type": "record",
+  "name": "RecServed",
+  "namespace": "streamrank.events",
+  "doc": "One served slate. Flows on topic recs.served, keyed by user_id. This log is the substrate for off-policy evaluation and for joining rewards back to decisions — which is why `propensity` is mandatory when the bandit acted (IMPLEMENTATION_PLAN A4): IPS/DR are invalid without logged action probabilities.",
+  "fields": [
+    { "name": "rec_id",     "type": "string", "doc": "uuid4" },
+    { "name": "user_id",    "type": "string" },
+    { "name": "session_id", "type": "string" },
+    { "name": "ts",         "type": { "type": "long", "logicalType": "timestamp-millis" } },
+    { "name": "items", "type": { "type": "array", "items": {
+      "type": "record", "name": "ServedItem", "fields": [
+        { "name": "item_id",      "type": "string" },
+        { "name": "position",     "type": "int" },
+        { "name": "score_utility","type": "float", "doc": "fused utility U after re-rank" },
+        { "name": "p_engage",     "type": ["null", "float"], "default": null },
+        { "name": "pred_watch",   "type": ["null", "float"], "default": null }
+      ] } } },
+    { "name": "policy", "type": { "type": "record", "name": "PolicyInfo", "fields": [
+        { "name": "retriever", "type": "string" },
+        { "name": "ranker",    "type": "string" },
+        { "name": "reranker",  "type": "string" },
+        { "name": "fallbacks", "type": { "type": "array", "items": "string" }, "default": [] }
+    ] } },
+    { "name": "bandit_arm", "type": ["null", "string"], "default": null, "doc": "one of the 4 weight presets, when the bandit acted" },
+    { "name": "propensity", "type": ["null", "float"], "default": null, "doc": "logging probability of bandit_arm under eps-greedy LinUCB: eps/K + (1-eps)*1[argmax]" },
+    { "name": "stage_latencies_ms", "type": { "type": "record", "name": "StageLatencies", "fields": [
+        { "name": "features", "type": "float" },
+        { "name": "retrieve", "type": "float" },
+        { "name": "rank",     "type": "float" },
+        { "name": "rerank",   "type": "float" },
+        { "name": "total",    "type": "float" }
+    ] } }
+  ]
+}

@@ -1,0 +1,130 @@
+openapi: 3.1.0
+info:
+  title: StreamRank Serving API
+  version: "1.0"
+  description: >
+    Retrieve 500 -> rank 50 -> re-rank -> serve 10 funnel. Contract per MASTER_SPEC §7;
+    stage_latencies_ms is mandatory (it feeds the per-stage latency budget).
+paths:
+  /recommend:
+    post:
+      operationId: recommend
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RecommendRequest' }
+      responses:
+        "200":
+          description: Ranked slate
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RecommendResponse' }
+        "503":
+          description: Degraded beyond the fallback ladder
+  /feedback:
+    post:
+      operationId: feedback
+      description: Emits the event to Kafka `interactions.raw` (source=live) and updates online features.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/FeedbackEvent' }
+      responses:
+        "202":
+          description: Accepted
+          content:
+            application/json:
+              schema:
+                type: object
+                properties: { accepted: { type: boolean, const: true } }
+  /healthz:
+    get:
+      operationId: healthz
+      responses:
+        "200":
+          description: Component health
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Health' }
+  /metrics:
+    get:
+      operationId: metrics
+      responses:
+        "200":
+          description: Prometheus exposition format
+          content:
+            text/plain: { schema: { type: string } }
+
+components:
+  schemas:
+    RecommendRequest:
+      type: object
+      required: [user_id, context]
+      properties:
+        user_id: { type: string }
+        k: { type: integer, default: 10, minimum: 1, maximum: 50 }
+        context:
+          type: object
+          required: [session_id, ts]
+          properties:
+            session_id: { type: string }
+            ts: { type: integer, description: epoch ms }
+            device: { type: string }
+
+    RecommendResponse:
+      type: object
+      required: [items, stage_latencies_ms, policy]
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+            required: [item_id, score]
+            properties:
+              item_id: { type: string }
+              score: { type: number, description: fused utility after re-rank }
+              reason: { type: string }
+        stage_latencies_ms:
+          type: object
+          required: [retrieve, rank, rerank, total]
+          properties:
+            features: { type: number }
+            retrieve: { type: number }
+            rank: { type: number }
+            rerank: { type: number }
+            total: { type: number }
+        policy:
+          type: object
+          required: [ranker, reranker]
+          properties:
+            retriever: { type: string, example: two-tower@v3+ivfpq }
+            ranker: { type: string, example: seqrank@v5 }
+            reranker: { type: string, example: multiobj+linucb-eps0.1 }
+            bandit_arm: { type: string, example: balanced }
+            fallbacks: { type: array, items: { type: string }, description: non-empty when degraded }
+
+    FeedbackEvent:
+      type: object
+      required: [user_id, item_id, event_type, session_id, ts]
+      properties:
+        user_id: { type: string }
+        item_id: { type: string }
+        event_type: { type: string, enum: [watch, like, skip, share, comment] }
+        watch_ratio: { type: number, minimum: 0 }
+        dwell_ms: { type: integer, minimum: 0 }
+        session_id: { type: string }
+        ts: { type: integer, description: epoch ms }
+
+    Health:
+      type: object
+      properties:
+        status: { type: string, enum: [ok, degraded] }
+        components:
+          type: object
+          properties:
+            retrieval: { type: boolean }
+            ranking: { type: boolean }
+            redis: { type: boolean }
+            kafka: { type: boolean }

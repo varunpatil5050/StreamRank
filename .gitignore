@@ -1,0 +1,22 @@
+# data is never committed (MASTER_SPEC §4); MANIFEST.json is
+data/raw/
+data/processed/
+*.zip
+
+# python
+.venv/
+__pycache__/
+*.pyc
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+dist/
+
+# ML artifacts
+mlruns/
+models/
+
+# OS / editor
+.DS_Store
+.idea/
+.vscode/

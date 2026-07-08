@@ -1,0 +1,29 @@
+# Phase 0 data configuration. Split boundaries are fractions of the global time axis
+# (MASTER_SPEC rule 2: chronological only). After the first `make data` run the resolved
+# boundary timestamps are written to data/processed/split_boundaries.json; pin them here
+# under `boundaries` to freeze the split for the rest of the project.
+seed: 42
+
+paths:
+  raw_dir: data/raw/KuaiRec 2.0/data
+  processed_dir: data/processed
+  manifest: data/MANIFEST.json
+
+split:
+  train_frac: 0.8
+  val_frac: 0.1
+  # test = remainder
+  boundaries:        # pinned 2026-07-08 from the first `make data` run — frozen for the project
+    train_end_ts: 1598650255
+    val_end_ts: 1598870571
+  min_train_interactions: 5   # users below this are excluded from ranking eval (cold-start track)
+
+labels:
+  tau: 1.0                    # engaged := watch_ratio >= tau; sensitivity at {0.7, 1.0, 2.0} in EDA
+  tau_sensitivity: [0.7, 1.0, 2.0]
+  watch_ratio_clip: 3.0
+  duration_deciles: 10        # q_w = CDF of clipped watch_ratio within item-duration decile (train-fit)
+
+eval:
+  k_values: [10, 100, 500]
+  session_gap_minutes: 30     # KuaiRec has no session ids; sessions derived by inactivity gap

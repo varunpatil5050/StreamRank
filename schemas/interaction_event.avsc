@@ -1,0 +1,17 @@
+{
+  "type": "record",
+  "name": "InteractionEvent",
+  "namespace": "streamrank.events",
+  "doc": "One user-item interaction. Flows on topic interactions.raw, keyed by user_id. The `source` field is the honesty flag from MASTER_SPEC rule 6: replayed logged events vs live /feedback events are always distinguishable.",
+  "fields": [
+    { "name": "event_id",    "type": "string", "doc": "uuid4" },
+    { "name": "user_id",     "type": "string" },
+    { "name": "item_id",     "type": "string" },
+    { "name": "event_type",  "type": { "type": "enum", "name": "EventType", "symbols": ["watch", "like", "skip", "share", "comment"] } },
+    { "name": "watch_ratio", "type": ["null", "float"], "default": null, "doc": "play_duration / video_duration; may exceed 1.0 on loops; clip to [0,3] downstream" },
+    { "name": "dwell_ms",    "type": ["null", "long"], "default": null },
+    { "name": "session_id",  "type": "string" },
+    { "name": "ts",          "type": { "type": "long", "logicalType": "timestamp-millis" }, "doc": "logged event time for replays (not wall clock)" },
+    { "name": "source",      "type": { "type": "enum", "name": "EventSource", "symbols": ["replay", "live"] } }
+  ]
+}
