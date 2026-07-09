@@ -64,3 +64,74 @@ what was built, headline numbers **with baselines**, and at least one honest
 - 19/19 tests pass; ruff clean; all 6 compose services healthy.
 
 **STOP — awaiting human approval for Phase 1 (two-tower retrieval + ANN).**
+
+---
+
+## Phase 1 — Two-Tower Retrieval + ANN (2026-07-09)
+
+### Built
+- **Two-tower retriever** (`src/streamrank/retrieval/`): item tower (id ++ category ++
+  duration-decile embeddings → MLP → L2-norm) and user tower (masked mean-pool of last 50
+  engaged items ++ hour → MLP → L2-norm), sharing the item table. Sampled-softmax loss over
+  in-batch negatives with duplicate-positive masking + optional log-Q correction + optional
+  hard-negative mining. Trained on MPS, MLflow-tracked (with a no-op fallback so a down
+  tracking server never blocks training). 3.42M training examples from engaged interactions.
+- **Pre-registered ablations R1a/R1b/R2** (test split, 6,866 eligible users; beats-both-
+  baselines gate on Recall@100):
+
+| model | Recall@100 | Recall@500 | NDCG@100 | MRR@100 | R@500 head | R@500 tail |
+|---|---|---|---|---|---|---|
+| random | 0.0083 | 0.0421 | 0.0071 | 0.0220 | 0.0320 | 0.0626 |
+| popularity (all-time) | 0.0049 | 0.0275 | 0.0046 | 0.0144 | 0.4210 | 0.0000 |
+| most-recent | 0.0436 | 0.2157 | 0.0412 | 0.0994 | 0.2688 | 0.1073 |
+| popularity (7d window) | 0.0576 | 0.2460 | 0.0533 | 0.1195 | 0.3567 | 0.0054 |
+| two-tower R1a (in-batch) | 0.0583 | 0.2295 | 0.0486 | 0.0921 | 0.0728 | 0.1834 |
+| **two-tower R1b (+log-Q)** | **0.0989** | **0.2978** | **0.0877** | **0.1707** | 0.3180 | 0.1459 |
+| two-tower R2 (+hard neg) | 0.0983 | 0.2975 | 0.0878 | 0.1758 | 0.3193 | 0.1470 |
+
+- **Serving retriever = R1b** (`models/retrieval/serving/`): best Recall@100, tied with R2 at
+  1/3 R2's training cost. FAISS `IndexFlatIP` for serving; IVF-PQ built only as a scaling
+  study (`artifacts/retrieval_ann_study.md`, `ann_curves.png`).
+- **ANN study (A8):** Flat = recall 1.0, **P95 0.226 ms/query**, 2.7 MB. Best IVF-PQ
+  (IVF64,PQ16,probe32) = recall 0.846 at P95 0.093 ms — trades 15% recall to save 0.13 ms,
+  i.e. nothing. 24 IVF-PQ configs + Flat ceiling committed; crossover math (~1e6–1e7 items)
+  in the artifact. Exact search is provably optimal at this catalog size.
+
+### Headline numbers (with baselines — rule 1)
+- **R1b beats the strongest baseline (7-day windowed popularity) by +72% on Recall@100**
+  (0.0989 vs 0.0576) and +21% on Recall@500 (0.2978 vs 0.2460); vs most-recent it is +127%
+  on Recall@100. NDCG@100 0.0877 vs 0.0533 — the ranking inside the retrieved set is much
+  better too.
+
+### Honest notes (what didn't work / surprised us)
+1. **Hard-negative mining bought nothing** (R2 0.0983 vs R1b 0.0989 on test — a tie) **at 3×
+   the training cost** (epochs 25 s → 85 s once mining began). Likely cause: KuaiRec is dense
+   (~16%), so items mined as "hard negatives" from the top non-engaged ranks are frequently
+   *false* negatives — the exact risk flagged in plan §4.3, now measured. Decision: ship the
+   simpler R1b. A textbook case of a "best-practice" layer that a benchmark, not a claim,
+   showed to be dead weight here.
+2. **log-Q correction was the whole game.** R1a (no correction) peaked at epoch 0 then decayed
+   (val 0.111 → 0.101) — unstable; R1b climbed to a stable plateau (val 0.190) and is +70% on
+   test Recall@100 (0.0989 vs R1a 0.0583). The correction both lifted and stabilized training.
+3. **The windowed-popularity baseline I added is genuinely strong** and beats the two-tower
+   *on head items* (R@500 head 0.357 vs 0.318). The learned model earns its keep on the
+   **tail**: window-popularity tail R@500 = 0.0054 (≈0), R1b = 0.146. Honest read — popularity
+   is an excellent prior for hits; the two-tower's value is long-tail generalization, which is
+   exactly what retrieval in a churning short-video catalog needs. Had I kept only the weak
+   all-time-popularity/most-recent baselines, the win would have looked easier than it is.
+4. **Profiling win:** first training run projected ~4 min/epoch. Profiling showed 63% of step
+   time was host-side padded-history assembly (a Python gather per step) + a per-step GPU sync
+   from loss logging. Fix: precompute the full history matrix once (685 MB, 1 s) + accumulate
+   loss on-device, sync once/epoch → **27 s/epoch, ~9× faster** (equivalence unit-tested).
+5. **Infra:** the laptop idle-slept mid-run (same cause as Phase 0's Docker death); now held
+   off with `caffeinate` for the duration of long jobs.
+
+### Acceptance criteria — all pass
+- Recall@100 beats both mandated baselines (0.0989 vs 0.0576 windowed-pop, 0.0436 most-recent,
+  0.0049 all-time-pop), committed to `artifacts/retrieval_benchmark.md`.
+- Recall-vs-index-size curve with ≥2 PQ settings + Flat ceiling committed (`ann_curves.png`,
+  `retrieval_ann_study.md`).
+- P95 retrieval latency recorded (Flat 0.226 ms/query).
+- Retrieval unit tests pass (29/29 total; ruff clean).
+
+**STOP — awaiting human approval for Phase 2 (SeqRank ranker + serving funnel + API).**

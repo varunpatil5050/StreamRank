@@ -1,0 +1,37 @@
+# Phase 1 — two-tower retrieval (plan §4). One architecture, ablated not multiplied.
+seed: 42
+
+model:
+  d: 64            # embedding dim, frozen project-wide as the space_id basis (R4 sweeps {32,64,128})
+  d_cat: 16
+  d_decile: 8
+  d_hour: 8
+  hidden: 128
+
+loss:
+  temperature: 0.05          # swept {0.03, 0.05, 0.1} on val Recall@100
+  logq_correction: true      # R1 ablation flag
+  logq_floor: 1.0e-6
+
+hard_negatives:
+  enabled: false             # R2 ablation flag
+  per_example: 4             # R3 sweeps {2, 4, 8}
+  warmup_epochs: 2           # mine only after the model has structure
+  rank_band: [20, 200]       # skip top-20: too likely unobserved true positives (plan §4.3)
+
+train:
+  batch_size: 1024
+  lr: 1.0e-3
+  weight_decay: 1.0e-5
+  max_epochs: 8
+  patience: 2                # early stop on val Recall@100
+  max_history: 50
+  val_sample_users: 2000     # fast per-epoch val; full eval in the benchmark script
+
+paths:
+  features_dir: data/processed/retrieval
+  models_dir: models/retrieval
+
+mlflow:
+  tracking_uri: http://localhost:5001
+  experiment: phase1/retrieval

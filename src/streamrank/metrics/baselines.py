@@ -30,6 +30,21 @@ def recency_ranking(train: pl.DataFrame) -> np.ndarray:
     return latest["item_id"].to_numpy()
 
 
+def windowed_popularity_ranking(train: pl.DataFrame, window_days: int = 7) -> np.ndarray:
+    """Items by interaction count in the LAST `window_days` of the frame — the honest
+    strong baseline for churning catalogs (Phase 0 finding: all-time popularity is
+    anti-signal here). Items absent from the window follow, ordered by all-time count."""
+    cutoff = int(train["ts"].max()) - window_days * 86_400
+    recent = (
+        train.filter(pl.col("ts") >= cutoff)
+        .group_by("item_id").len()
+        .sort(["len", "item_id"], descending=[True, False])
+    )
+    head = recent["item_id"].to_numpy()
+    rest = popularity_ranking(train)
+    return np.concatenate([head, rest[~np.isin(rest, head)]])
+
+
 def random_ranking(item_ids: np.ndarray, rng: np.random.Generator) -> np.ndarray:
     return rng.permutation(item_ids)
 

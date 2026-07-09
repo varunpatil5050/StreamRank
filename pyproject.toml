@@ -9,6 +9,9 @@ dependencies = [
     "pyarrow>=16.0",
     "matplotlib>=3.8",
     "pyyaml>=6.0",
+    "torch>=2.3",
+    "faiss-cpu>=1.8",
+    "mlflow-skinny>=2.14",
 ]
 
 [project.optional-dependencies]
