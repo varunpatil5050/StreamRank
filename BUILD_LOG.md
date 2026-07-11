@@ -227,3 +227,66 @@ online features.
 
 **STOP — MVP gate. Phases 0–2 form the complete, defensible project (spec §5).
 Awaiting human review before Phase 3 (Kafka streaming + online features).**
+
+---
+
+## Phase 3 — Streaming + Online Features (2026-07-11)
+
+### Built
+- **Event contract** (`streaming/events.py`): JSON on the wire matching the Avro schema;
+  `event_id` = deterministic uuid5(user, item, ts, source) — replays and at-least-once
+  redelivery converge to identical Redis state *by construction*.
+- **Replay producer**: test-window events at `--speed`× logged time (60× default, 0 =
+  firehose), `--inject-shift CAT` oversampling mode ready for Phase 5's drift-detection
+  proof. `source=replay` honesty flag on every message.
+- **Idempotent consumer** (group `online-features`): batched dedupe gate (pipelined SETNX)
+  + batched applies — **2 Redis round trips per 500 events**. Maintains `u:{id}:seq`
+  (feeds SeqRank), `u:{id}:agg`, and per-UTC-hour item stats buckets (rolling ~1h reads
+  without a decay job).
+- **`/feedback` → Kafka** (source=live) with a direct-Redis fallback when Kafka is down
+  (fallback counted + surfaced in the response `path`). `healthz` reports Kafka.
+- **History merge in serving**: batch prefix + online suffix (events newer than the batch
+  cutoff), capped at 50. A user's 3 live events no longer evict their 50-event history.
+- **Live-update demo through the FULL path** verified: `/feedback` → Kafka → consumer →
+  Redis → merged history → visibly different slate on the next `/recommend`.
+
+### Headline numbers (`artifacts/streaming_throughput.md`; 200k real events, laptop)
+| measure | value | target |
+|---|---|---|
+| consumer sustained | **14,317 ev/s** | ≥ 5,000 |
+| feature read P99 | **0.229 ms** | < 1 ms |
+| producer firehose | 156,755 ev/s | — |
+| kill/restart redelivery | absorbed by dedupe, state equivalence unit-tested | — |
+
+No Spark/Flink: the target is met 2.9× over by Kafka+Redis alone — recorded, per rule 6.
+
+### Honest notes (what didn't work / surprised us)
+1. **First consumer design missed the target by ~30×**: 2 Redis round trips *per event*.
+   The budget was RTT count, not Redis op cost — same lesson as Phase 2's MPS readbacks
+   and npz decompression, at a third layer of the stack. Batching dedupe gates + applies
+   across each consumed batch took it from ~500 to 14,317 ev/s.
+2. **The first bench design deadlocked itself**: `--max-events` counts *applied* events,
+   but after a restart, redelivered duplicates absorb part of the quota — the consumer
+   polls an empty stream forever waiting for events that cannot come. Fixed with an
+   end-of-stream idle-exit guard + a fresh topic per bench run (shared-topic re-runs were
+   contaminated by prior runs' identical deterministic ids). A tidy small-scale lesson in
+   why "exactly N" completion conditions are wrong for at-least-once streams.
+3. **28.8% of test-window rows are same-second repeat exposures** (identical user, item,
+   ts) — they collapse under the deterministic event id. For online features this is the
+   desired semantics (one exposure, one update); the trade (two *genuinely distinct*
+   same-second events would collapse too) is accepted and documented here.
+4. **The history merge caught a bad demo input**: feedback events with a malformed 1975
+   timestamp were correctly rejected as older-than-batch instead of polluting the head of
+   the sequence — the Phase 2 direct-write path would have blindly prepended them.
+5. **Scope discipline (skew, §8.3)**: online features feed the *sequence* the model
+   actually consumes. The head's batch scalars (eng_rate_i, log_pop) are NOT swapped for
+   online variants — the model was trained on batch semantics; substituting at serve time
+   is training-serving skew. Online item stats are maintained for monitoring/drift and
+   for a future retrain that includes them from the start.
+
+### Acceptance criteria — all pass
+- Live feature updates demonstrably alter recommendations (full-path demo).
+- Throughput 14,317 ev/s (≥5k) + feature-read P99 0.229 ms (<1 ms) committed.
+- Consumer/feature unit tests pass (53/53 total; idempotency + restart equivalence).
+
+**STOP — awaiting human approval for Phase 4 (multi-objective + bandit re-ranker + OPE).**

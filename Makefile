@@ -49,6 +49,12 @@ serve:  ## serving ranker = mixed-negatives model (funnel-calibrated; see rankin
 replay:        ## replay logged interactions through Kafka (speed x60 default)
 	python -m streamrank.streaming.replay --speed 60
 
+consumer:      ## online-features consumer: Kafka -> Redis
+	python -m streamrank.streaming.consumer
+
+throughput:    ## Phase 3 acceptance: events/s + feature-read p99 + kill/restart
+	python -m streamrank.streaming.bench --events 200000
+
 eval-retrieval:
 	python -m streamrank.eval.retrieval --split test --k 100 500
 

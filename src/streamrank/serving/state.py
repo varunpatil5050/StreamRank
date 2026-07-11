@@ -118,6 +118,22 @@ class ServingState:
         except Exception:
             self.redis = None
             self.components["redis"] = False
+        # Kafka producer for /feedback (non-blocking; None -> redis-fallback path)
+        try:
+            import os
+
+            from confluent_kafka import Producer
+            bootstrap = os.environ.get("KAFKA_BOOTSTRAP", "localhost:9092")
+            self.producer = Producer({"bootstrap.servers": bootstrap,
+                                      "socket.timeout.ms": 1500,
+                                      "message.timeout.ms": 3000})
+            md = self.producer.list_topics(timeout=2.0)  # reachability probe
+            self.components["kafka"] = "interactions.raw" in md.topics
+            if not self.components["kafka"]:
+                self.producer = None
+        except Exception:
+            self.producer = None
+            self.components["kafka"] = False
 
 
 def _dense(table: pl.DataFrame, col: str, n: int, dtype=np.int64) -> np.ndarray:

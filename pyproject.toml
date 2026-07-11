@@ -17,6 +17,7 @@ dependencies = [
     "uvicorn>=0.30",
     "redis>=5.0",
     "prometheus-client>=0.20",
+    "confluent-kafka>=2.4",
 ]
 
 [project.optional-dependencies]

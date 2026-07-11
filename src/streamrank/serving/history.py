@@ -25,18 +25,33 @@ class HistoryProvider:
         self.state = state
 
     def get(self, user_id: int, max_len: int) -> dict | None:
-        """Return newest-last arrays {items, ts, wb, source} or None if the user is unknown."""
-        r = self._from_redis(user_id, max_len)
-        if r is not None:
-            return r
+        """Newest-last arrays {items, ts, wb, source}, or None if the user is unknown.
+
+        MERGES batch history with the online (Redis) suffix: online events newer than the
+        user's last batch event are appended, then the window is capped to max_len. Without
+        the merge, a user with 3 live events would lose their 50-event batch history —
+        exactly the wrong trade for a sequence model."""
         k = self.upos.get(int(user_id))
-        if k is None:
+        batch = None
+        if k is not None:
+            s, e = self.offsets[k], self.offsets[k + 1]
+            s = max(s, e - max_len)
+            batch = {"items": self.items[s:e].astype(np.int64),
+                     "ts": self.ts[s:e].astype(np.int64),
+                     "wb": self.wb[s:e].astype(np.int64)}
+        online = self._from_redis(user_id, max_len)
+        if online is None and batch is None:
             return None
-        s, e = self.offsets[k], self.offsets[k + 1]
-        s = max(s, e - max_len)
-        return {"items": self.items[s:e].astype(np.int64),
-                "ts": self.ts[s:e].astype(np.int64),
-                "wb": self.wb[s:e].astype(np.int64), "source": "batch"}
+        if online is None:
+            return {**batch, "source": "batch"}
+        if batch is None:
+            return {**online, "source": "online"}
+        cutoff = batch["ts"][-1] if len(batch["ts"]) else -1
+        newer = online["ts"] > cutoff
+        items = np.concatenate([batch["items"], online["items"][newer]])[-max_len:]
+        ts = np.concatenate([batch["ts"], online["ts"][newer]])[-max_len:]
+        wb = np.concatenate([batch["wb"], online["wb"][newer]])[-max_len:]
+        return {"items": items, "ts": ts, "wb": wb, "source": "batch+online"}
 
     def _from_redis(self, user_id: int, max_len: int) -> dict | None:
         if not self.state.components.get("redis"):

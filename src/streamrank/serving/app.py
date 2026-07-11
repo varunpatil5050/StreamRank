@@ -20,6 +20,7 @@ from pydantic import BaseModel, Field
 from streamrank.serving.funnel import Funnel
 from streamrank.serving.history import HistoryProvider
 from streamrank.serving.state import ServingState
+from streamrank.streaming.events import TOPIC_INTERACTIONS, InteractionEvent
 
 STAGE_LAT = Histogram("streamrank_request_duration_seconds", "per-stage latency",
                       ["stage"], buckets=(.005, .01, .025, .05, .075, .1, .15, .25, .5))
@@ -76,20 +77,34 @@ def recommend(req: RecommendRequest):
 
 @app.post("/feedback", status_code=202)
 def feedback(ev: FeedbackEvent):
-    """Phase 2: write directly to the Redis online-history list so the next /recommend for
-    this user reflects the event (live-update demo). Phase 3 routes this through Kafka."""
+    """Phase 3 path: produce to Kafka `interactions.raw` (source=live); the online-features
+    consumer applies it to Redis. Fallback ladder (§8.2): Kafka down -> direct Redis write
+    (flagged), so the live-update demo still works with the consumer stopped."""
     st = app.state.state
-    accepted = True
-    if st.components.get("redis"):
+    w = ev.watch_ratio if ev.watch_ratio is not None else (
+        1.0 if ev.event_type in ("watch", "like", "share") else 0.0)
+    accepted, path = True, "kafka"
+    event = InteractionEvent.make(ev.user_id, ev.item_id, ev.ts, w, "live",
+                                  event_type=ev.event_type, session_id=ev.session_id,
+                                  dwell_ms=ev.dwell_ms)
+    if st.producer is not None:
         try:
-            w = ev.watch_ratio if ev.watch_ratio is not None else (
-                1.0 if ev.event_type in ("watch", "like", "share") else 0.0)
-            st.redis.lpush(f"u:{ev.user_id}:seq", f"{ev.item_id}:{ev.ts}:{w}")
-            st.redis.ltrim(f"u:{ev.user_id}:seq", 0, st.max_len - 1)
+            st.producer.produce(TOPIC_INTERACTIONS, key=event.user_id,
+                                value=event.to_json())
+            st.producer.poll(0)  # serve delivery callbacks; never block the request
+        except Exception:
+            path = "redis-fallback"
+    else:
+        path = "redis-fallback"
+    if path == "redis-fallback":
+        FALLBACKS.labels(stage="feedback").inc()
+        try:
+            from streamrank.streaming.consumer import apply_event
+            apply_event(st.redis, event)
         except Exception:
             accepted = False
     REQS.labels(endpoint="feedback", status="202").inc()
-    return {"accepted": accepted}
+    return {"accepted": accepted, "path": path}
 
 
 @app.get("/healthz")
