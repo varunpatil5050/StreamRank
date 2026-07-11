@@ -1,0 +1,104 @@
+"""FastAPI serving app (plan §8; contract in api/openapi.yaml).
+
+Endpoints: POST /recommend, POST /feedback, GET /healthz, GET /metrics.
+Prometheus histograms carry per-stage latency; the fallback ladder is surfaced in the
+response policy and counted. For Phase 2, /feedback writes the event straight to the Redis
+history list so the live-update demo works today; Phase 3 replaces that direct write with the
+Kafka -> consumer -> Redis path (stated honestly).
+"""
+
+from __future__ import annotations
+
+import time
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI
+from fastapi.responses import PlainTextResponse
+from prometheus_client import CONTENT_TYPE_LATEST, Counter, Histogram, generate_latest
+from pydantic import BaseModel, Field
+
+from streamrank.serving.funnel import Funnel
+from streamrank.serving.history import HistoryProvider
+from streamrank.serving.state import ServingState
+
+STAGE_LAT = Histogram("streamrank_request_duration_seconds", "per-stage latency",
+                      ["stage"], buckets=(.005, .01, .025, .05, .075, .1, .15, .25, .5))
+REQS = Counter("streamrank_requests_total", "requests", ["endpoint", "status"])
+FALLBACKS = Counter("streamrank_fallback_total", "funnel fallbacks", ["stage"])
+
+
+class Context(BaseModel):
+    session_id: str
+    ts: int
+    device: str | None = None
+
+
+class RecommendRequest(BaseModel):
+    user_id: str
+    k: int = Field(10, ge=1, le=50)
+    context: Context
+
+
+class FeedbackEvent(BaseModel):
+    user_id: str
+    item_id: str
+    event_type: str
+    watch_ratio: float | None = None
+    dwell_ms: int | None = None
+    session_id: str
+    ts: int
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    ranker = __import__("os").environ.get("RANKER_RUN", "main")
+    app.state.state = ServingState(ranker_run=ranker)
+    app.state.history = HistoryProvider(app.state.state)
+    app.state.funnel = Funnel(app.state.state, app.state.history)
+    yield
+
+
+app = FastAPI(title="StreamRank Serving API", version="1.0", lifespan=lifespan)
+
+
+@app.post("/recommend")
+def recommend(req: RecommendRequest):
+    t0 = time.perf_counter()
+    resp = app.state.funnel.recommend(int(req.user_id), req.context.ts, req.k)
+    for stage, ms in resp["stage_latencies_ms"].items():
+        STAGE_LAT.labels(stage=stage).observe(ms / 1000.0)
+    for fb in resp["policy"]["fallbacks"]:
+        FALLBACKS.labels(stage=fb.split("->")[0]).inc()
+    REQS.labels(endpoint="recommend", status="200").inc()
+    resp["_server_ms"] = round((time.perf_counter() - t0) * 1000, 3)
+    return resp
+
+
+@app.post("/feedback", status_code=202)
+def feedback(ev: FeedbackEvent):
+    """Phase 2: write directly to the Redis online-history list so the next /recommend for
+    this user reflects the event (live-update demo). Phase 3 routes this through Kafka."""
+    st = app.state.state
+    accepted = True
+    if st.components.get("redis"):
+        try:
+            w = ev.watch_ratio if ev.watch_ratio is not None else (
+                1.0 if ev.event_type in ("watch", "like", "share") else 0.0)
+            st.redis.lpush(f"u:{ev.user_id}:seq", f"{ev.item_id}:{ev.ts}:{w}")
+            st.redis.ltrim(f"u:{ev.user_id}:seq", 0, st.max_len - 1)
+        except Exception:
+            accepted = False
+    REQS.labels(endpoint="feedback", status="202").inc()
+    return {"accepted": accepted}
+
+
+@app.get("/healthz")
+def healthz():
+    c = app.state.state.components
+    status = "ok" if c["retrieval"] and c["ranking"] else "degraded"
+    return {"status": status, "components": c}
+
+
+@app.get("/metrics")
+def metrics():
+    return PlainTextResponse(generate_latest(), media_type=CONTENT_TYPE_LATEST)

@@ -32,14 +32,19 @@ train-retrieval:
 index:         ## export item embeddings -> FAISS IVF-PQ sweep + recall/latency/size curves
 	python -m streamrank.retrieval.build_index --config config/retrieval.yaml
 
-train-baseline:
-	python -m streamrank.ranking.train_lgbm --config config/ranking.yaml
+ranking-features:
+	python -m streamrank.ranking.features
 
-train-ranker:
-	python -m streamrank.ranking.train_seqrank --config config/ranking.yaml
+train-baseline: ## LightGBM ranking baseline (mandatory comparator)
+	python -m streamrank.ranking.train_lgbm --run-name lgbm
 
-serve:
-	uvicorn streamrank.serving.app:app --host 0.0.0.0 --port 8000
+train-ranker:  ## SeqRank main + K1 (mean encoder) + K3 (BCE-only) ablations
+	python -m streamrank.ranking.train_seqrank --run-name main
+	python -m streamrank.ranking.train_seqrank --run-name k1_mean --encoder mean
+	python -m streamrank.ranking.train_seqrank --run-name k3_bce_only --lambda-ce 0
+
+serve:  ## serving ranker = mixed-negatives model (funnel-calibrated; see ranking_benchmark.md)
+	RANKER_RUN=main_mixneg uvicorn streamrank.serving.app:app --host 0.0.0.0 --port 8000
 
 replay:        ## replay logged interactions through Kafka (speed x60 default)
 	python -m streamrank.streaming.replay --speed 60

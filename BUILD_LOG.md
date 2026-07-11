@@ -135,3 +135,95 @@ what was built, headline numbers **with baselines**, and at least one honest
 - Retrieval unit tests pass (29/29 total; ruff clean).
 
 **STOP — awaiting human approval for Phase 2 (SeqRank ranker + serving funnel + API).**
+
+---
+
+## Phase 2 — SeqRank Ranker + Serving Funnel + API (2026-07-10) — MVP COMPLETE
+
+### Built
+- **SeqRank** (plan §5, amendment A1): 2-layer causal transformer over the last 50 events
+  (token = item ∥ watch-bucket ∥ Δt-bucket embeddings), session embedding read at the last
+  valid position; light candidate head (encoder ×1 / head ×N serving split); multi-task
+  BCE(engaged) + CE(duration-debiased watch quantile q_w). 1.07M params. Trained on all
+  10M logged impressions (KuaiRec logs true exposure — engaged=0 rows are real negatives;
+  no sampling needed at this layer). TorchScript export (encoder + head separately).
+- **Baselines:** LightGBM (val AUC 0.7407, saturates in 5 boosting rounds) +
+  no-personalization, on the identical non-sequential feature set
+  (`config/features.yaml` governs every feature with a leakage note).
+- **Serving funnel** (FastAPI): features (Redis, batch fallback) → retrieve 500 (exact
+  numpy index) → rank 50 (TorchScript SeqRank) → serve k, per-stage deadlines +
+  fallback ladder; `/recommend` `/feedback` `/healthz` `/metrics` per the OpenAPI
+  contract. Live-update demo works over HTTP: 3 strong watch events via `/feedback`
+  visibly reshuffle the next slate. Thin Streamlit demo (`demo/app.py`).
+
+### Headline numbers (test split; baselines per rule 1)
+
+**Oracle candidates** (rank the logged impressions; 6,848 users):
+
+| model | AUC | NDCG@10 | wNDCG@10 |
+|---|---|---|---|
+| no-personalization | 0.4475 | 0.2506 | 0.2856 |
+| LightGBM | 0.6989 | 0.5794 | 0.5365 |
+| **SeqRank** | **0.8406** | **0.7147** | 0.6271 |
+| K1 mean-pool | 0.8316 | 0.6924 | 0.6187 |
+| K3 BCE-only | 0.8346 | 0.7159 | 0.6391 |
+| SeqRank + mixed negs | 0.6209 | 0.5938 | 0.5075 |
+
+**Funnel candidates** (K6 — retrieve 500 → rank; the deployed system):
+
+| model | Recall@10 | NDCG@10 |
+|---|---|---|
+| retrieval order (no ranker) | 0.0126 | 0.0654 |
+| SeqRank (impressions-only) | 0.0049 | 0.0315 |
+| **SeqRank + mixed negatives (SERVES)** | **0.0127** | **0.0832** |
+
+**Latency budget** (2,000 requests, CPU TorchScript): total **P95 = 2.60 ms** vs 60 ms
+budget (features 0.97 / retrieve 0.45 / rank 1.33 P95). 23× headroom before Phase 3 adds
+online features.
+
+### The findings (what didn't work / what surprised us)
+1. **The phase's biggest result: stage-wise sample-selection bias, measured then fixed.**
+   SeqRank trained on impressions only is a superb on-exposure ranker (+14 AUC pts over
+   LightGBM) yet DEGRADED the real funnel below no-ranking (Recall@10 0.0049 vs 0.0126) —
+   its scores are uncalibrated off the exposure distribution. Mixing 25% random-catalog
+   negatives into training restored retrieval-order recall exactly (0.0127) and lifted
+   funnel NDCG@10 **+27%** over retrieval order. Cost, stated honestly: the mixed model
+   drops to 0.62 AUC on-exposure. The two models are stage specialists; the funnel-
+   calibrated one serves. Follow-ups queued: retrieval-sampled (not uniform) negatives;
+   mix-ratio sweep below 0.25.
+2. **Ablations:** transformer beats mean-pool by +2.2 NDCG@10 (K1 — the sequence encoder
+   earns its latency); the quantile head is a wash for ranking order (K3 ties main, and
+   the α/β sweep chose β=0) — its value is watch-time *prediction* for Phase 4's reward
+   model, not ordering. Grad-cosine probe: BCE/CE gradients mildly aligned (0.16–0.46) —
+   measured evidence PCGrad is unnecessary.
+3. **Three throughput bugs, found by profiling, each worth knowing:**
+   (a) `nn.TransformerEncoderLayer` with causal+padding masks hits an MPS slow path;
+   right-padding + causal attention + last-token readout makes the padding mask
+   mathematically unnecessary → lean SDPA block, unit-test-pinned (225→136 ms/step).
+   (b) **`np.load(npz)` is lazy** — per-step key access re-decompressed the whole 10M-row
+   array: 500 of 700 ms/step was silent decompression. `dict(npz.items())` fixed it
+   (host 500→6.5 ms). (c) Any per-step `.cpu()` readback stalls MPS's deferred pipeline —
+   batches are now assembled host-side in numpy, shipped one direction. Also measured:
+   `torch.compile` on MPS made steps *slower* (202 vs 136 ms).
+4. **faiss + torch segfault in one process** (each bundles its own libomp; the
+   `KMP_DUPLICATE_LIB_OK` workaround crashes exactly as Intel warns). Root fix, not a
+   band-aid: serving's exact "index" is a numpy matmul (`ExactIndex`, 0.45 ms P95 — A8
+   said Flat is optimal; Flat at this scale doesn't need faiss at all). faiss remains in
+   the offline ANN study, its own process. One OpenMP runtime per process, always.
+5. **Env:** lightgbm needed libomp — symlinked to torch's copy (one runtime, no clash);
+   the OOM killer took two processes on the 16 GB machine (train + serve don't co-run);
+   the single biggest wall-clock cost all phase was the laptop *sleeping* mid-run —
+   `caffeinate -is` for every long job now, and every trainer prints a steps/s heartbeat
+   every 500 steps so a stall is visible in minutes.
+
+### Acceptance criteria — all pass
+- `/recommend` returns top-k end-to-end matching the §7 contract (HTTP-validated,
+  stage latencies + policy populated; fallbacks demonstrated cold-user → popularity).
+- SeqRank beats LightGBM on NDCG@10 and AUC (oracle: 0.7147/0.8406 vs 0.5794/0.6989);
+  serving model beats the no-ranker funnel baseline (+27% NDCG@10).
+- Per-stage latency table committed (P95 2.60 ms total vs 60 ms budget).
+- K1/K3/K6 ablations run and committed; grad-conflict log recorded.
+- Demo runs; 41/41 tests pass; ruff clean.
+
+**STOP — MVP gate. Phases 0–2 form the complete, defensible project (spec §5).
+Awaiting human review before Phase 3 (Kafka streaming + online features).**

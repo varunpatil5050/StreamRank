@@ -12,12 +12,21 @@ dependencies = [
     "torch>=2.3",
     "faiss-cpu>=1.8",
     "mlflow-skinny>=2.14",
+    "lightgbm>=4.3",
+    "fastapi>=0.111",
+    "uvicorn>=0.30",
+    "redis>=5.0",
+    "prometheus-client>=0.20",
 ]
 
 [project.optional-dependencies]
 dev = [
     "pytest>=8.0",
     "ruff>=0.5",
+    "httpx>=0.27",
+]
+demo = [
+    "streamlit>=1.36",
 ]
 
 [build-system]

@@ -1,0 +1,57 @@
+# Phase 2 — SeqRank ranker (plan §5). One architecture; ablations K1-K6, not model zoo.
+seed: 42
+
+model:
+  d_item: 64          # SeqRank's OWN item table (never the retriever's — plan §5.2)
+  d_wbucket: 8        # 8 watch-ratio buckets, edges below
+  d_dt: 8             # 16 log-spaced time-gap buckets
+  d_model: 128
+  n_layers: 2
+  n_heads: 4
+  ffn: 256
+  dropout: 0.2
+  max_len: 50
+  d_cat: 16
+  d_decile: 8
+  head_hidden: [256, 128]
+  qw_buckets: 10      # quantile head: 10 equal buckets over q_w in [0,1]
+
+buckets:
+  # watch-ratio (clipped [0,3]) bucket edges -> 8 buckets
+  w_edges: [0.25, 0.5, 0.75, 1.0, 1.5, 2.0, 2.5]
+  # time-gap edges in seconds (log-spaced) -> 16 buckets
+  dt_edges: [60, 300, 900, 3600, 10800, 21600, 43200, 86400, 172800, 345600,
+             604800, 1209600, 2592000, 5184000, 7776000]
+
+loss:
+  lambda_bce: 1.0
+  lambda_ce: 1.0      # K3 ablation sets 0
+  alpha_beta_grid:    # fused utility U = alpha*p_engage + beta*E[q_w], swept on val NDCG@10
+    alphas: [1.0]
+    betas: [0.0, 0.25, 0.5, 1.0, 2.0]
+
+train:
+  batch_size: 1024
+  lr: 1.0e-3
+  weight_decay: 1.0e-5
+  max_epochs: 6
+  patience: 1               # early stop on val NDCG@10
+  # One "epoch" = a fresh 3M-example sample (without replacement) of the 10M train
+  # impressions: same SGD, more frequent eval/early-stop; ~all data seen over ~3 passes.
+  # Sized to this machine (MPS ~136 ms/step -> ~7 min/pass; full passes were 37 min).
+  samples_per_epoch: 3000000
+  val_users: 3000           # sampled eligible val users per epoch
+  val_cap_per_user: 100     # most recent impressions per sampled user
+  grad_probe_batches: 4     # per-epoch BCE-vs-CE grad cosine probe (PCGrad trigger metric)
+
+eval:
+  min_impressions: 5        # user eligibility for ranking metrics
+  cap_per_user: 200
+
+paths:
+  features_dir: data/processed/ranking
+  models_dir: models/ranking
+
+mlflow:
+  tracking_uri: http://localhost:5001
+  experiment: phase2/ranking

@@ -1,0 +1,78 @@
+# Feature governance (plan §5.3, MASTER_SPEC rule 2). Every feature the ranker sees is
+# listed here with its source and a leakage note. A feature without a leakage note does not
+# ship. `source: batch` = computed offline from train only; `source: online` = maintained by
+# the Phase 3 Kafka->Redis consumer at request time. The SeqRank sequence features are the
+# ordered history itself (item id, watch bucket, Δt bucket per event); the tabular features
+# below are ALSO what the LightGBM baseline sees, so any SeqRank win is attributable to the
+# sequence encoder, not to extra features.
+
+sequence_features:            # SeqRank encoder input (per event in the last 50)
+  - name: item_id
+    source: online            # from the user's rolling history
+    rationale: identity of each previously-interacted item
+    leakage_note: history pointer is STRICTLY before the scoring ts (searchsorted side=left);
+                  the impression's own event is never in its own history.
+  - name: watch_bucket
+    source: online
+    rationale: how much of each past item the user watched (8 buckets over clipped watch_ratio)
+    leakage_note: past events only; the label watch_ratio of the impression being scored is
+                  never fed back as a feature.
+  - name: dt_bucket
+    source: online
+    rationale: recency of each past event (16 log-spaced gaps to the scoring ts)
+    leakage_note: gap = scoring_ts - past_event_ts, always >= 0 by construction.
+
+tabular_features:             # SeqRank head scalars + the full LightGBM feature set
+  - name: log_pop
+    source: batch
+    rationale: item popularity prior (log train interaction count); strong on head items
+    leakage_note: train-window counts only.
+  - name: eng_rate_i
+    source: batch
+    rationale: item's historical engaged rate
+    leakage_note: train-window only; excludes val/test.
+  - name: mean_w_i
+    source: batch
+    rationale: item's mean clipped watch_ratio (quality prior)
+    leakage_note: train-window only.
+  - name: log_age_days
+    source: online
+    rationale: freshness — days since the item's first appearance (churn matters, Phase 0 finding)
+    leakage_note: age = scoring_ts - first_seen_ts, clamped >= 0; uses no future info.
+  - name: eng_rate_u
+    source: batch
+    rationale: user's historical engaged rate (personalization prior)
+    leakage_note: train-window only; a val/test user with no train rows gets 0 (cold).
+  - name: mean_w_u
+    source: batch
+    rationale: user's mean clipped watch_ratio
+    leakage_note: train-window only.
+  - name: log_n_train
+    source: batch
+    rationale: user activity level (log train interaction count)
+    leakage_note: train-window only.
+  - name: cat_affinity
+    source: batch
+    rationale: user's normalized affinity for the candidate item's category
+    leakage_note: train-window (user x category) histogram, row-normalized; no future events.
+  - name: hour_sin, hour_cos
+    source: online
+    rationale: time-of-day context (cyclical encoding)
+    leakage_note: derived from the scoring ts itself; no leakage.
+  - name: dur_decile
+    source: batch
+    rationale: item duration bucket (categorical); pairs with q_w to debias watch time
+    leakage_note: decile edges fit on train item durations only.
+  - name: cat_id
+    source: batch
+    rationale: item category (categorical)
+    leakage_note: static item metadata.
+
+labels:
+  - name: engaged
+    definition: watch_ratio >= tau (tau=1.0, EDA-justified)
+    note: BCE head target; also the ranking relevance label.
+  - name: q_w
+    definition: duration-debiased watch quantile (empirical CDF of clipped watch_ratio within
+                the item's train duration decile)
+    note: 10-bucket CE head target; removes the 12x duration confound measured in Phase 0 EDA.
