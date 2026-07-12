@@ -353,6 +353,10 @@ best-fixed `engagement` 1.6031 → contextual ceiling 1.6965.
 - ε-LinUCB logs exact propensities; serving produces `recs.served` with propensity
   (verified in Kafka) — online OPE is now possible.
 - Bandit + OPE unit tests pass (estimators recover synthetic truth; propensity law pinned);
-  60/60 tests total; latency budget still green (rerank +0.9ms, total P95 3.07ms).
+  54/54 tests total; latency budget still green (rerank +0.9ms, total P95 3.07ms).
+- All plan §6.3 mandatory diagnostics present: ESS/n, importance-weight histogram, overlap
+  check (min propensity ≥ ε/K stated), clip sensitivity, bootstrap CIs, oracle agreement.
+  Deviation noted: q̂ = per-arm ridge (not the plan's gradient-boosted) — deliberate, it
+  matches the linear bandit's hypothesis class and avoids split-overfit; DR still consistent.
 
 **STOP — awaiting human approval for Phase 5 (eval platform: A/B simulator + drift + Grafana).**

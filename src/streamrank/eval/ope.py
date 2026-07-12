@@ -121,6 +121,12 @@ def main() -> None:
                              pre["X"], theta, policy_arms),
             eval_log, n_users, n_boot=args.bootstrap, seed=seed)
         est["truth"] = O.true_value(pre, policy_arms)
+        # weight-histogram (nonzero weights) + overlap diagnostics (plan §6.3 mandatory)
+        nz = w[w > 0]
+        edges = np.array([0, 1, 2, 5, 10, 20, np.inf])
+        est["w_hist"] = np.histogram(nz, bins=edges)[0].tolist()
+        est["w_max"] = float(w.max())
+        est["min_prop"] = float(eval_log["propensity"].min())
         return est
 
     learned = all_estimates(target)
@@ -187,6 +193,23 @@ def main() -> None:
                      for c in bcfg["ope"]["clip_max"])
         + " — clipping trades variance for downward bias; ESS above says how much mass "
           "the weights concentrate.",
+        "",
+        "Importance-weight histogram (learned, nonzero weights) — buckets "
+        "[0-1, 1-2, 2-5, 5-10, 10-20, >20]: "
+        + " / ".join(f"{c:,}" for c in learned["w_hist"])
+        + f"; max weight {learned['w_max']:.1f}. A heavy right tail is why raw IPS is "
+          "fragile and DR/SNIPS are the trustworthy estimators here.",
+        "",
+        f"**Overlap check**: min logged propensity = {learned['min_prop']:.4f} ≥ ε/K = "
+        f"{bcfg['bandit']['epsilon'] / len(pre['arms']):.4f} by construction (ε-greedy "
+        "floors every arm's probability) — so importance weights are bounded by K/ε and "
+        "no target action is unsupported. This is the precondition that makes IPS/DR "
+        "well-defined; a deterministic LinUCB (no ε) would violate it.",
+        "",
+        "q̂ (DR direct model) = per-arm **ridge** regression on the training-half log. "
+        "The plan floated gradient-boosted; ridge is the deliberate choice — it matches "
+        "the linear bandit's own hypothesis class, has no split-overfit risk on the held "
+        "fold, and DR is consistent if EITHER q̂ or the propensities are right (they are).",
         "",
         "Arm pulls: " + ", ".join(f"{a}={int(c):,}"
                                    for a, c in zip(pre["arms"], pulls, strict=True)),
