@@ -64,6 +64,9 @@ eval-ranking:
 ope:           ## Phase 4: Pareto + ε-LinUCB sim + IPS/SNIPS/DR w/ oracle agreement
 	python -m streamrank.eval.ope --bootstrap 1000
 
+learnability:  ## probe: is the contextual headroom reachable from context features?
+	python -m streamrank.bandit.learnability
+
 ab-sim:
 	python -m streamrank.eval.ab_sim --a static --b bandit --users small-matrix --bootstrap 1000
 

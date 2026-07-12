@@ -331,8 +331,14 @@ best-fixed `engagement` 1.6031 → contextual ceiling 1.6965.
    fixed 1.6031: 65% of users have a non-engagement best arm), but a LINEAR policy over 12
    aggregate context features can't capture it — which arm wins per user depends on
    slate-level item structure the context vector abstracts away. Honest negative-ish
-   result; the win would need a non-linear policy, not more data. Reported with the full
-   reference ladder rather than cherry-picking a weak baseline to manufacture a lift.
+   result, reported with the full reference ladder rather than cherry-picking a weak
+   baseline. **Follow-up probe (`artifacts/bandit_learnability.md`, `make learnability`)
+   settles "would a neural bandit help?"**: a flexible non-linear GBDT policy ALSO
+   underperforms the best fixed arm (−1.1%) and classifies the best arm BELOW chance
+   (0.243 vs 0.25) — the signal is ABSENT from the 12 features, not merely non-linear.
+   Upgrades the conclusion from "my bandit was too weak" to "the headroom is unreachable
+   from these features"; the real lever is slate-structure-aware context features, not a
+   bigger policy. Neural bandit consciously not built — proven futile before building.
 2. **γ=0.999 forgetting was wrong for the stationary offline sim** — it discarded ~29k of
    30k rounds, and the first run showed ESS 5.9% with \|DR−truth\| 0.020. Separating
    sim γ=1.0 (stationary eval) from serving γ=0.999 (live non-stationary stream) lifted ESS
