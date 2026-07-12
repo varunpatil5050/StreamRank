@@ -42,10 +42,11 @@ class Funnel:
             try:
                 q = self._retrieval_query(hist)
                 seen = set(int(x) for x in hist["items"])
-                cand = self._retrieve(q, seen)
+                cand, retr_scores = self._retrieve(q, seen)
             except Exception:
                 fallbacks.append("index_error->popularity")
                 cand = self._popularity_topk(self.retrieve_n, exclude=set(hist["items"]))
+                retr_scores = np.zeros(len(cand), dtype=np.float32)
 
         # ---- rank (encoder ×1, head ×N) ----
         with t.stage(lat, "rank"):
@@ -58,17 +59,33 @@ class Funnel:
                 scores = np.zeros(len(cand))
                 p_eng = pred_w = None
 
-        # ---- re-rank -> serve top-k (Phase 4 adds multi-objective + bandit) ----
+        # ---- re-rank: multi-objective + ε-LinUCB over the top-50 -> serve top-k ----
         with t.stage(lat, "rerank"):
-            top = cand[order][:k]
-            top_scores = scores[order][:k]
+            cand50 = cand[order]                    # top rank_n by utility
+            util50 = scores[order]
+            arm_name, propensity = None, None
+            if self.s.bandit is not None and p_eng is not None:
+                try:
+                    sel, arm_name, propensity = self._bandit_rerank(
+                        user_id, hist, cand50, util50, ts, retr_scores)
+                except Exception:
+                    fallbacks.append("bandit_error->topk_utility")
+                    sel = np.arange(min(k, len(cand50)))
+            else:
+                sel = np.arange(min(k, len(cand50)))
+            top = cand50[sel][:k]
+            top_scores = util50[sel][:k]
             details = None
             if p_eng is not None:
-                details = {"p_engage": p_eng[order][:k], "pred_watch": pred_w[order][:k]}
+                pe = p_eng[order][sel][:k]
+                pw = pred_w[order][sel][:k]
+                details = {"p_engage": pe, "pred_watch": pw}
 
-        return self._response(
+        resp = self._response(
             list(zip(top.tolist(), top_scores.tolist(), strict=True)),
-            details, lat, fallbacks, t.total())
+            details, lat, fallbacks, t.total(), arm_name, propensity)
+        self._log_served(user_id, resp, ts)  # async decision log -> recs.served (OPE substrate)
+        return resp
 
     # ---- stages ----
     def _retrieval_query(self, hist) -> np.ndarray:
@@ -82,12 +99,58 @@ class Funnel:
             u = self.s.retriever.user_forward(h, ln, hour)
         return u.numpy().astype(np.float32)
 
-    def _retrieve(self, q: np.ndarray, seen: set) -> np.ndarray:
-        _, idx = self.s.index.search(q, self.retrieve_n + len(seen))
+    def _retrieve(self, q: np.ndarray, seen: set) -> tuple[np.ndarray, np.ndarray]:
+        sc, idx = self.s.index.search(q, self.retrieve_n + len(seen))
         # faiss pads with -1 when fewer than k neighbors exist (index smaller than
         # retrieve_n); those must be dropped or they become out-of-range embedding ids.
-        cand = [i for i in idx[0] if i >= 0 and i not in seen][: self.retrieve_n]
-        return np.array(cand, dtype=np.int64)
+        keep = [(int(i), float(s)) for i, s in zip(idx[0], sc[0], strict=True)
+                if i >= 0 and i not in seen][: self.retrieve_n]
+        cand = np.array([i for i, _ in keep], dtype=np.int64)
+        scores = np.array([s for _, s in keep], dtype=np.float32)
+        return cand, scores
+
+    _W_MID = np.array([0.125, 0.375, 0.625, 0.875, 1.25, 1.75, 2.25, 2.75])
+
+    def _bandit_rerank(self, user_id: int, hist, cand: np.ndarray, util: np.ndarray,
+                       ts: int, retr_scores: np.ndarray):
+        """Build context, ε-LinUCB selects a weight-preset arm (with propensity), greedy
+        multi-objective re-rank produces the slate. Same context definition as the sim
+        (bandit/context.py) — no train/serve skew."""
+        from streamrank.bandit.context import build_context
+        from streamrank.multiobjective.rerank import greedy_rerank
+
+        hist_w = self._W_MID[np.clip(hist["wb"], 0, 7)]
+        hist_cats = self.s.h_cat[hist["items"]]
+        agg = self._user_agg(user_id, hist)
+        x = build_context(hist_w, hist_cats, agg["n"], agg["eng_rate"], agg["mean_w"],
+                          ts, retr_scores)
+        x[1:] = (x[1:] - self.s.ctx_mu) / self.s.ctx_sd     # sim-parity normalization
+        arm, prop = self.s.bandit.select(x)
+        w = self.s.arm_weights[arm]
+        emb = self.s.item_embeddings[cand]
+        age = np.maximum(ts - self.s.h_first_seen[cand], 0).astype(np.float64) \
+            / SECONDS_PER_DAY
+        sel = greedy_rerank(util.astype(np.float64), emb, age, w["w_e"], w["w_d"], w["w_f"],
+                            k=self.s.rerank_cfg["slate_k"],
+                            halflife_days=self.s.rerank_cfg["freshness_halflife_days"])
+        return sel, self.s.bandit.arms[arm], float(prop)
+
+    def _user_agg(self, user_id: int, hist) -> dict:
+        """User aggregates for the context: Redis agg if present, else derived from the
+        merged history window (keeps the funnel working without the streaming consumer)."""
+        if self.s.components.get("redis"):
+            try:
+                r = self.s.redis.hgetall(f"u:{user_id}:agg")
+            except Exception:
+                r = None
+            if r:
+                cnt = float(r.get(b"cnt", 1) or 1)
+                return {"n": int(cnt),
+                        "eng_rate": float(r.get(b"engaged", 0) or 0) / max(cnt, 1),
+                        "mean_w": float(r.get(b"w_sum", 0) or 0) / max(cnt, 1)}
+        return {"n": len(hist["items"]),
+                "eng_rate": float((hist["wb"] >= 4).mean()),
+                "mean_w": float(self._W_MID[np.clip(hist["wb"], 0, 7)].mean())}
 
     def _rank(self, hist, cand: np.ndarray, ts: int):
         items = hist["items"][-self.s.max_len:]
@@ -133,7 +196,8 @@ class Funnel:
             order = np.array([i for i in order if i not in exclude])
         return order[:k].astype(np.int64)
 
-    def _response(self, items, details, lat, fallbacks, total_ms):
+    def _response(self, items, details, lat, fallbacks, total_ms,
+                  arm_name=None, propensity=None):
         lat["total"] = round(total_ms, 3)
         out = []
         for i, (item_id, score) in enumerate(
@@ -144,16 +208,49 @@ class Funnel:
                 entry["reason"] = (f"p_engage={details['p_engage'][i]:.3f}, "
                                    f"pred_watch_q={details['pred_watch'][i]:.3f}")
             out.append(entry)
+        reranker = (f"multiobj+linucb:{arm_name}" if arm_name
+                    else "topk-utility")
+        policy = {
+            "retriever": self.s.space_id,
+            "ranker": f"seqrank-{self.s.rank_meta.get('run', '?')}",
+            "reranker": reranker,
+            "fallbacks": fallbacks,
+        }
+        if arm_name is not None:
+            policy["bandit_arm"] = arm_name
+            policy["propensity"] = round(propensity, 4)
         return {
             "items": out,
             "stage_latencies_ms": {k: round(v, 3) for k, v in lat.items()},
-            "policy": {
-                "retriever": self.s.space_id,
-                "ranker": f"seqrank-{self.s.rank_meta.get('run', '?')}",
-                "reranker": "topk-utility",  # Phase 4: multiobj+bandit
-                "fallbacks": fallbacks,
-            },
+            "policy": policy,
         }
+
+    def _log_served(self, user_id: int, resp: dict, ts: int) -> None:
+        """Async decision log -> recs.served (plan §7 schema): slate + scores + bandit_arm
+        + PROPENSITY + stage latencies. This is the substrate for online OPE — without the
+        propensity logged AT decision time, the Phase 4 estimators cannot run on live
+        traffic. Never on the request path; best-effort (drops on any error)."""
+        producer = getattr(self.s, "producer", None)
+        if producer is None:
+            return
+        try:
+            import json
+            import uuid
+            pol = resp["policy"]
+            rec = {
+                "rec_id": str(uuid.uuid4()), "user_id": str(user_id), "ts": int(ts),
+                "items": [{"item_id": it["item_id"], "position": i,
+                           "score_utility": it["score"]}
+                          for i, it in enumerate(resp["items"])],
+                "policy": {k: pol[k] for k in ("retriever", "ranker", "reranker")},
+                "bandit_arm": pol.get("bandit_arm"),
+                "propensity": pol.get("propensity"),
+                "stage_latencies_ms": resp["stage_latencies_ms"],
+            }
+            producer.produce("recs.served", key=str(user_id), value=json.dumps(rec).encode())
+            producer.poll(0)
+        except Exception:
+            pass
 
 
 class _Timer:

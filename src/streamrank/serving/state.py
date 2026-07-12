@@ -53,6 +53,7 @@ class ServingState:
         self._load_retriever(retriever_run)
         self._load_ranker(ranker_run)
         self._load_tables()
+        self._load_bandit()
         self._connect_redis()
 
     # ---- retriever + FAISS Flat index (Phase 1) ----
@@ -105,6 +106,24 @@ class ServingState:
         self.h_first_seen = _dense(it, "first_seen_ts", n, np.int64)
         self.affinity = np.load(fdir / "cat_affinity.npy")
         self.n_cats = self.affinity.shape[1]
+
+    def _load_bandit(self):
+        """Load the frozen ε-greedy LinUCB + context normalization + arm weights. Absent
+        artifacts -> bandit=None -> funnel re-rank falls back to top-k utility (§8.2)."""
+        self.bandit = None
+        try:
+            from streamrank.bandit.linucb import EpsGreedyLinUCB
+            bcfg = load_config("config/bandit.yaml")
+            bdir = Path(bcfg["paths"]["out_dir"])
+            self.bandit = EpsGreedyLinUCB.load(bdir / "linucb")
+            self.bandit.gamma = bcfg["bandit"]["gamma"]  # serving forgetting (live stream)
+            norm = np.load(bdir / "context_norm.npz")
+            self.ctx_mu, self.ctx_sd = norm["mu"], norm["sd"]
+            self.arm_weights = [bcfg["bandit"]["arms"][a] for a in self.bandit.arms]
+            self.rerank_cfg = bcfg["rerank"]
+            self.components["bandit"] = True
+        except Exception:
+            self.components["bandit"] = False
 
     def _connect_redis(self):
         try:

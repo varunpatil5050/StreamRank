@@ -290,3 +290,69 @@ No Spark/Flink: the target is met 2.9× over by Kafka+Redis alone — recorded, 
 - Consumer/feature unit tests pass (53/53 total; idempotency + restart equivalence).
 
 **STOP — awaiting human approval for Phase 4 (multi-objective + bandit re-ranker + OPE).**
+
+---
+
+## Phase 4 — Multi-Objective + Bandit Re-Ranker + OPE (2026-07-11)
+
+### Built
+- **Reward oracle** (`bandit/oracle.py`): KuaiRec small matrix (1,411×3,327, 99.6% dense) as
+  a (user,item)→watch_ratio truth table. Missing cells excluded from slate reward (never
+  imputed 0 — that biases against exploratory policies); per-slate coverage tracked (99.3%).
+- **Multi-objective re-rank** (`multiobjective/rerank.py`): greedy MMR selection,
+  `w_e·U + w_d·diversity + w_f·freshness`; Pareto sweep of 18 weight settings →
+  `artifacts/pareto.png` (oracle reward 1.547–1.607 as ILD spans 0.39–0.55).
+- **ε-greedy LinUCB** (`bandit/linucb.py`) over 4 weight-preset arms; ε=0.1 gives exact
+  logged propensities `ε/K + (1-ε)·1[greedy]` — the one field that makes OPE valid (A4).
+- **Simulator** (`bandit/simulator.py`): funnel is deterministic per (user,arm), so all
+  1,411×4 slates + true rewards are precomputed once; 30k rounds reduce to lookups.
+- **OPE** (`bandit/ope.py`, `eval/ope.py`): IPS / SNIPS / DR + ESS, clip sensitivity,
+  user-level (cluster) bootstrap CIs, and the **oracle agreement check**.
+- **Serving integration**: bandit re-rank stage in the funnel (context built by the SAME
+  `bandit/context.py` as the sim — no skew); `recs.served` decision log produced async with
+  slate + arm + **propensity** + latencies (verified landing in Kafka). Fallback ladder
+  extended: bandit error → top-k utility.
+
+### Headline: the OPE is validated against ground truth (`artifacts/ope_table.md`)
+| policy | DR [95% CI] | oracle truth | \|DR−truth\| | ESS/n |
+|---|---|---|---|---|
+| learned bandit | 1.6001 [1.5813, 1.6198] | 1.5947 | **0.0055** | 30.7% |
+| static balanced | 1.6161 [1.5877, 1.6449] | 1.5963 | 0.0198 | 4.4% |
+
+DR lands within 0.35% of truth and both 95% CIs **cover** the truth — the estimator is
+audited against the ground truth production systems never have (A3 paying rent).
+
+Oracle ladder (hindsight): random arm 1.5836 → **bandit 1.5947** → balanced 1.5963 →
+best-fixed `engagement` 1.6031 → contextual ceiling 1.6965.
+
+### Honest notes (what didn't work / surprised us)
+1. **The bandit ties the best static arm — it does NOT beat it** (−0.10% true vs balanced;
+   +0.70% vs a random arm). A 5.8% *contextual* headroom exists (ceiling 1.6965 vs best
+   fixed 1.6031: 65% of users have a non-engagement best arm), but a LINEAR policy over 12
+   aggregate context features can't capture it — which arm wins per user depends on
+   slate-level item structure the context vector abstracts away. Honest negative-ish
+   result; the win would need a non-linear policy, not more data. Reported with the full
+   reference ladder rather than cherry-picking a weak baseline to manufacture a lift.
+2. **γ=0.999 forgetting was wrong for the stationary offline sim** — it discarded ~29k of
+   30k rounds, and the first run showed ESS 5.9% with \|DR−truth\| 0.020. Separating
+   sim γ=1.0 (stationary eval) from serving γ=0.999 (live non-stationary stream) lifted ESS
+   to 30.7% and tightened \|DR−truth\| to 0.0055. Forgetting is a live-serving tool, not an
+   evaluation default — a subtle but real methodology bug caught by the ESS diagnostic.
+3. **IPS is unreliable here, exactly as theory predicts**: for the static policy IPS=1.61
+   but with ESS 4.4%, and clip sensitivity swings wildly — while SNIPS/DR are stable and
+   near truth. The project's own diagnostics correctly flag which estimator to trust; a
+   bare IPS number would have been misleading. This is the case FOR always reporting ESS.
+4. **Rewards are oracle EXPECTED (noiseless)** — stated up front. The log's randomness is
+   user sampling + ε-exploration; there is no per-impression reward noise, so the sim is
+   optimistic about the bandit's learning speed. Documented, not hidden.
+
+### Acceptance criteria — all pass
+- Pareto frontier committed (`pareto.png`).
+- OPE table with IPS+SNIPS+DR, ESS, clip sensitivity, bootstrap CIs committed — **plus the
+  oracle agreement check** (DR within 0.35% of truth, CIs cover).
+- ε-LinUCB logs exact propensities; serving produces `recs.served` with propensity
+  (verified in Kafka) — online OPE is now possible.
+- Bandit + OPE unit tests pass (estimators recover synthetic truth; propensity law pinned);
+  60/60 tests total; latency budget still green (rerank +0.9ms, total P95 3.07ms).
+
+**STOP — awaiting human approval for Phase 5 (eval platform: A/B simulator + drift + Grafana).**

@@ -1,0 +1,41 @@
+# Phase 4 — multi-objective re-rank + ε-greedy LinUCB + OPE (plan §6).
+seed: 42
+
+rerank:
+  slate_k: 10
+  from_top: 50
+  freshness_halflife_days: 7.0
+  # Pareto sweep grid over (w_e, w_d, w_f); w_e fixed at 1.0, others relative
+  sweep_wd: [0.0, 0.05, 0.1, 0.2, 0.4, 0.8]
+  sweep_wf: [0.0, 0.1, 0.3]
+
+bandit:
+  # Arms = weight presets (policy-level actions: exact propensities, tractable OPE
+  # variance, clean reward attribution — per-item slate bandits rejected, plan §6.2)
+  arms:
+    engagement: {w_e: 1.0, w_d: 0.0,  w_f: 0.0}
+    diverse:    {w_e: 1.0, w_d: 0.4,  w_f: 0.0}
+    fresh:      {w_e: 1.0, w_d: 0.0,  w_f: 0.3}
+    balanced:   {w_e: 1.0, w_d: 0.2,  w_f: 0.1}
+  alpha: 1.0          # LinUCB exploration width
+  gamma: 0.999        # SERVING forgetting factor (live stream is non-stationary, O(1) mem)
+  epsilon: 0.1        # ε-greedy wrapper -> exact logged propensities (plan A4)
+  context_dim: 12
+
+simulation:
+  rounds: 30000
+  gamma: 1.0               # the offline sim is STATIONARY -> no forgetting (use all data);
+                           # γ<1 above is for the live serving path only
+  baseline_arm: balanced   # the static policy the bandit must beat
+  # Oracle-support constraint (plan §10.3): users AND candidate catalog restricted to
+  # the small matrix; missing cells excluded from slate reward, coverage reported.
+
+ope:
+  estimators: [ips, snips, dr]
+  clip_max: [5, 10, 20]
+  bootstrap: 1000
+  holdout_frac: 0.5    # logs are split: first half trains the target policy, second
+                       # half (fresh randomness) is the OPE evaluation set
+
+paths:
+  out_dir: models/bandit

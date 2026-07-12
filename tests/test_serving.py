@@ -107,6 +107,8 @@ def test_funnel_response_contract(cfg, tmp_path, monkeypatch):
             self.h_first_seen = np.zeros(n, np.int64)
             self.space_id = "test"
             self.rank_meta = {"run": "test"}
+            self.bandit = None            # topk-utility fallback path
+            self.producer = None
             self.components = {"redis": False}
 
     class _FakeRetriever:
@@ -133,6 +135,77 @@ def test_funnel_response_contract(cfg, tmp_path, monkeypatch):
     assert resp["policy"]["fallbacks"] == []  # known user, no fallback
 
 
+def test_funnel_bandit_rerank_logs_propensity(cfg):
+    """With a bandit loaded, the re-rank stage selects an arm and the response policy
+    carries bandit_arm + propensity (the online-OPE substrate)."""
+    from streamrank.bandit.context import CONTEXT_DIM
+    from streamrank.bandit.linucb import EpsGreedyLinUCB
+    from streamrank.serving.funnel import Funnel
+    from streamrank.serving.state import ExactIndex
+
+    n = 80
+    rng = np.random.default_rng(0)
+
+    class S:
+        max_len = cfg["model"]["max_len"]
+        n_items = n
+        pad_idx = n
+        space_id = "t"
+        rank_meta = {"run": "t"}
+        producer = None
+        components = {"redis": False}
+
+    s = S()
+    torch.manual_seed(0)
+    model = SeqRank(n, 8, cfg, mode="transformer").eval()
+    s.encoder, s.head = model.encoder, model.head
+    s.alpha, s.beta = 1.0, 0.0
+    s.dt_edges = np.asarray(cfg["buckets"]["dt_edges"])
+    s.w_edges = np.asarray(cfg["buckets"]["w_edges"])
+    s.qw_mid = (np.arange(cfg["model"]["qw_buckets"]) + 0.5) / cfg["model"]["qw_buckets"]
+    emb = rng.standard_normal((n, 64)).astype(np.float32)
+    emb /= np.linalg.norm(emb, axis=1, keepdims=True)
+    s.item_embeddings = emb
+    s.index = ExactIndex(emb)
+
+    class Retr:
+        def user_forward(self, h, ln, hour):
+            v = torch.randn(h.shape[0], 64)
+            return v / v.norm(dim=1, keepdim=True)
+    s.retriever = Retr()
+    s.h_cat = np.zeros(n, np.int64)
+    s.h_decile = np.zeros(n, np.int64)
+    s.h_log_pop = rng.random(n).astype(np.float32)
+    s.h_eng_rate = np.zeros(n, np.float32)
+    s.h_first_seen = np.zeros(n, np.int64)
+    s.bandit = EpsGreedyLinUCB(["engagement", "diverse", "fresh", "balanced"],
+                               d=CONTEXT_DIM, seed=0)
+    s.ctx_mu = np.zeros(CONTEXT_DIM - 1)
+    s.ctx_sd = np.ones(CONTEXT_DIM - 1)
+    s.arm_weights = [{"w_e": 1.0, "w_d": 0.0, "w_f": 0.0},
+                     {"w_e": 1.0, "w_d": 0.4, "w_f": 0.0},
+                     {"w_e": 1.0, "w_d": 0.0, "w_f": 0.3},
+                     {"w_e": 1.0, "w_d": 0.2, "w_f": 0.1}]
+    s.rerank_cfg = {"slate_k": 10, "freshness_halflife_days": 7.0}
+
+    class H:
+        def get(self, user_id, max_len):
+            return {"items": np.arange(6, dtype=np.int64),
+                    "ts": np.arange(6, dtype=np.int64) * 100,
+                    "wb": np.array([4, 4, 0, 5, 4, 2]), "source": "batch"}
+
+        def engaged_items(self, hist):
+            return hist["items"][hist["wb"] >= 4]
+
+    resp = Funnel(s, H()).recommend(1, 1000, 10)
+    assert len(resp["items"]) == 10
+    assert resp["policy"]["reranker"].startswith("multiobj+linucb:")
+    assert resp["policy"]["bandit_arm"] in s.bandit.arms
+    p = resp["policy"]["propensity"]
+    # propensity law: eps/K + (1-eps)*1[greedy], eps=0.1 K=4 -> {0.025, 0.925}
+    assert p == pytest.approx(0.025) or p == pytest.approx(0.925)
+
+
 def test_funnel_cold_user_falls_back(cfg):
     """Unknown user (no history) must degrade to a popularity slate, not error (plan §8.2)."""
     from streamrank.serving.funnel import Funnel
@@ -144,6 +217,8 @@ def test_funnel_cold_user_falls_back(cfg):
         pad_idx = 50
         space_id = "t"
         rank_meta = {"run": "t"}
+        bandit = None
+        producer = None
         components = {"redis": False}
         h_log_pop = np.random.default_rng(0).random(50).astype(np.float32)
         h_first_seen = np.zeros(50, np.int64)

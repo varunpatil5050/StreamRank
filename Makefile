@@ -61,8 +61,8 @@ eval-retrieval:
 eval-ranking:
 	python -m streamrank.eval.ranking --split test --candidates oracle funnel
 
-ope:
-	python -m streamrank.eval.ope --estimators ips snips dr --bootstrap 1000
+ope:           ## Phase 4: Pareto + ε-LinUCB sim + IPS/SNIPS/DR w/ oracle agreement
+	python -m streamrank.eval.ope --bootstrap 1000
 
 ab-sim:
 	python -m streamrank.eval.ab_sim --a static --b bandit --users small-matrix --bootstrap 1000
