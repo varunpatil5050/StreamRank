@@ -366,3 +366,55 @@ best-fixed `engagement` 1.6031 → contextual ceiling 1.6965.
   matches the linear bandit's hypothesis class and avoids split-overfit; DR still consistent.
 
 **STOP — awaiting human approval for Phase 5 (eval platform: A/B simulator + drift + Grafana).**
+
+---
+
+## Phase 5 — Evaluation Platform: A/B Simulator + Drift + Observability (2026-07-12)
+
+### Built
+- **Offline A/B simulator** (`eval/ab_sim.py`): forward complement to OPE — runs two named
+  policies on the same oracle users, paired per-user Δ (cancels between-user variance),
+  **BCa bootstrap CI** (bias-correction + jackknife acceleration), and a **power/MDE
+  analysis** so a null is distinguishable from underpowered. `artifacts/ab_sim_report.md`.
+- **Drift detection** (`eval/drift.py`): PSI on scalar features + KL on item-embedding PCA,
+  reference-quantile bins; **two-sided acceptance** — fires on an injected category shift,
+  silent on control. Pushes `streamrank_drift_psi` gauges via Pushgateway.
+- **Observability**: Grafana dashboard (8 panels) auto-provisioned from
+  `monitoring/grafana/provisioning/`; Pushgateway added; Prometheus scrapes serving +
+  pushgateway; new `streamrank_bandit_arm_total` counter. `observability/snapshot.py`
+  renders the live panels to `artifacts/grafana_dashboard.png` from real Prometheus queries.
+
+### Headline numbers
+- **A/B (bandit vs balanced)**: paired Δ = −0.0017, 95% BCa CI [−0.0084, +0.0041], p=0.58,
+  **MDE @ 80% power = ±0.0084 (0.52%)**. |Δ| < MDE ⇒ "no *detectable* difference at this n",
+  not "no difference". Independently reproduces the Phase 4 OPE (−0.10%) by a different route
+  (direct oracle rollout vs importance-weighted logs) — the two agree.
+- **Drift**: injected shift on category 8 → PSI **0.278 (🔴 alert)**; all control windows
+  < 0.03 (🟢). Fires-on-shift = True, silent-on-control = True.
+- **Live dashboard**: end-to-end p50/p95/p99 = 2.27 / 2.99 / 4.76 ms; per-stage p95 features
+  0.96 / retrieve 0.48 / rank 1.29 / rerank 0.98 ms — all scraped live via Prometheus.
+
+### Honest notes (what didn't work / surprised us)
+1. **The system underflowed its own Prometheus histogram**: spec buckets start at 5 ms
+   (sized for the 60 ms budget), but the funnel runs ~3 ms, so every stage collapsed into
+   the first bucket and per-stage percentiles were indistinguishable (all ~4.75 ms).
+   Re-calibrated with sub-5 ms buckets (0.5/1/2/3 ms). "The system is faster than the
+   budget the histogram assumed" — a real observability lesson.
+2. **Changing histogram buckets corrupts the 5-min rate window**: after adding fine buckets,
+   `histogram_quantile` mixed old- and new-schema `le` series and pinned every stage near
+   the 5 ms boundary. A fresh Prometheus TSDB (force-recreate) was needed — bucket schema is
+   effectively immutable for a running series, a real gotcha for production metric changes.
+3. **No browser available for a Grafana screenshot** — rather than fake it, the committed
+   PNG is rendered by matplotlib from the SAME live Prometheus series the Grafana panels
+   query (real scraped numbers), with the live dashboard URL noted. Honest substitute.
+
+### Acceptance criteria — all pass
+- A/B simulator report with metric deltas + CIs committed (BCa + MDE, beyond the spec's ask).
+- Drift detection flags a synthetically-injected shift (0.278 alert) and stays silent on
+  control — two-sided acceptance committed (`drift_report.md`).
+- Grafana dashboard renders live metrics + latency + drift (provisioned JSON + committed
+  figure from live data); Prometheus scrapes serving + pushgateway.
+- Eval-platform unit tests pass (BCa brackets truth; PSI/KL zero-on-identical, grow-on-shift);
+  59/59 tests total; ruff clean.
+
+**STOP — awaiting human approval for Phase 6 (deployment: K8s + CI/CD + graceful degradation).**

@@ -13,3 +13,9 @@ scrape_configs:
     metrics_path: /metrics
     static_configs:
       - targets: ["host.docker.internal:8000"]
+
+  # offline jobs (drift) push point-in-time gauges here; honor_labels keeps their labels
+  - job_name: pushgateway
+    honor_labels: true
+    static_configs:
+      - targets: ["pushgateway:9091"]

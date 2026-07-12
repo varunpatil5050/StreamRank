@@ -1,0 +1,66 @@
+{
+  "uid": "streamrank-main",
+  "title": "StreamRank — serving & quality",
+  "tags": ["streamrank"],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "refresh": "5s",
+  "time": { "from": "now-15m", "to": "now" },
+  "panels": [
+    {
+      "id": 1, "title": "Request rate (req/s)", "type": "timeseries",
+      "gridPos": { "h": 7, "w": 12, "x": 0, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "streamrank-prom" },
+      "targets": [{ "expr": "sum(rate(streamrank_requests_total[1m])) by (endpoint)",
+                    "legendFormat": "{{endpoint}}" }]
+    },
+    {
+      "id": 2, "title": "End-to-end latency p50/p95/p99 (ms)", "type": "timeseries",
+      "gridPos": { "h": 7, "w": 12, "x": 12, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "streamrank-prom" },
+      "targets": [
+        { "expr": "1000*histogram_quantile(0.50, sum(rate(streamrank_request_duration_seconds_bucket{stage=\"total\"}[5m])) by (le))", "legendFormat": "p50" },
+        { "expr": "1000*histogram_quantile(0.95, sum(rate(streamrank_request_duration_seconds_bucket{stage=\"total\"}[5m])) by (le))", "legendFormat": "p95" },
+        { "expr": "1000*histogram_quantile(0.99, sum(rate(streamrank_request_duration_seconds_bucket{stage=\"total\"}[5m])) by (le))", "legendFormat": "p99" }
+      ]
+    },
+    {
+      "id": 3, "title": "Per-stage p95 latency (ms)", "type": "timeseries",
+      "gridPos": { "h": 7, "w": 12, "x": 0, "y": 7 },
+      "datasource": { "type": "prometheus", "uid": "streamrank-prom" },
+      "targets": [{ "expr": "1000*histogram_quantile(0.95, sum(rate(streamrank_request_duration_seconds_bucket[5m])) by (le, stage))", "legendFormat": "{{stage}}" }]
+    },
+    {
+      "id": 4, "title": "Bandit arm distribution", "type": "piechart",
+      "gridPos": { "h": 7, "w": 6, "x": 12, "y": 7 },
+      "datasource": { "type": "prometheus", "uid": "streamrank-prom" },
+      "targets": [{ "expr": "sum(streamrank_bandit_arm_total) by (arm)", "legendFormat": "{{arm}}" }]
+    },
+    {
+      "id": 5, "title": "Fallbacks (rate)", "type": "timeseries",
+      "gridPos": { "h": 7, "w": 6, "x": 18, "y": 7 },
+      "datasource": { "type": "prometheus", "uid": "streamrank-prom" },
+      "targets": [{ "expr": "sum(rate(streamrank_fallback_total[5m])) by (stage)", "legendFormat": "{{stage}}" }]
+    },
+    {
+      "id": 6, "title": "Drift PSI by feature (alert ≥ 0.2)", "type": "timeseries",
+      "gridPos": { "h": 7, "w": 12, "x": 0, "y": 14 },
+      "datasource": { "type": "prometheus", "uid": "streamrank-prom" },
+      "fieldConfig": { "defaults": { "thresholds": { "mode": "absolute",
+        "steps": [ { "color": "green", "value": null }, { "color": "yellow", "value": 0.1 }, { "color": "red", "value": 0.2 } ] } } },
+      "targets": [{ "expr": "streamrank_drift_psi", "legendFormat": "{{feature}}/{{window}}" }]
+    },
+    {
+      "id": 7, "title": "Cache hit rate", "type": "stat",
+      "gridPos": { "h": 7, "w": 6, "x": 12, "y": 14 },
+      "datasource": { "type": "prometheus", "uid": "streamrank-prom" },
+      "targets": [{ "expr": "sum(rate(streamrank_cache_hits_total[5m])) / (sum(rate(streamrank_cache_hits_total[5m])) + sum(rate(streamrank_cache_misses_total[5m])))" }]
+    },
+    {
+      "id": 8, "title": "Kafka consumer lag", "type": "timeseries",
+      "gridPos": { "h": 7, "w": 6, "x": 18, "y": 14 },
+      "datasource": { "type": "prometheus", "uid": "streamrank-prom" },
+      "targets": [{ "expr": "streamrank_kafka_consumer_lag", "legendFormat": "{{topic}}" }]
+    }
+  ]
+}

@@ -22,10 +22,14 @@ from streamrank.serving.history import HistoryProvider
 from streamrank.serving.state import ServingState
 from streamrank.streaming.events import TOPIC_INTERACTIONS, InteractionEvent
 
-STAGE_LAT = Histogram("streamrank_request_duration_seconds", "per-stage latency",
-                      ["stage"], buckets=(.005, .01, .025, .05, .075, .1, .15, .25, .5))
+# buckets carry sub-5ms resolution: the funnel runs ~3ms end-to-end, far under the 60ms
+# budget the coarse spec buckets assumed, so without fine low-end buckets every stage
+# collapses into one bucket and per-stage percentiles are indistinguishable.
+STAGE_LAT = Histogram("streamrank_request_duration_seconds", "per-stage latency", ["stage"],
+                      buckets=(.0005, .001, .002, .003, .005, .01, .025, .05, .1, .25, .5))
 REQS = Counter("streamrank_requests_total", "requests", ["endpoint", "status"])
 FALLBACKS = Counter("streamrank_fallback_total", "funnel fallbacks", ["stage"])
+BANDIT_ARM = Counter("streamrank_bandit_arm_total", "bandit arm selections", ["arm"])
 
 
 class Context(BaseModel):
@@ -70,6 +74,8 @@ def recommend(req: RecommendRequest):
         STAGE_LAT.labels(stage=stage).observe(ms / 1000.0)
     for fb in resp["policy"]["fallbacks"]:
         FALLBACKS.labels(stage=fb.split("->")[0]).inc()
+    if resp["policy"].get("bandit_arm"):
+        BANDIT_ARM.labels(arm=resp["policy"]["bandit_arm"]).inc()
     REQS.labels(endpoint="recommend", status="200").inc()
     resp["_server_ms"] = round((time.perf_counter() - t0) * 1000, 3)
     return resp

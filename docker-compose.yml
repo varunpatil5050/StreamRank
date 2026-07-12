@@ -73,6 +73,10 @@ services:
     volumes:
       - mlartifacts:/mlartifacts
 
+  pushgateway:
+    image: prom/pushgateway:v1.9.0
+    ports: ["9091:9091"]
+
   prometheus:
     image: prom/prometheus:v2.53.0
     ports: ["9090:9090"]
@@ -85,8 +89,11 @@ services:
     environment:
       GF_SECURITY_ADMIN_USER: admin
       GF_SECURITY_ADMIN_PASSWORD: admin
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
     volumes:
       - grafana:/var/lib/grafana
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
 
   # The FastAPI service runs via `make serve` during development (hot reload, local models).
   # A containerized `api` service is added here in Phase 6 alongside the k8s manifests.

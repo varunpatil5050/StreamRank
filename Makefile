@@ -67,14 +67,14 @@ ope:           ## Phase 4: Pareto + ε-LinUCB sim + IPS/SNIPS/DR w/ oracle agree
 learnability:  ## probe: is the contextual headroom reachable from context features?
 	python -m streamrank.bandit.learnability
 
-ab-sim:
-	python -m streamrank.eval.ab_sim --a static --b bandit --users small-matrix --bootstrap 1000
+ab-sim:        ## Phase 5: paired A/B on oracle users w/ BCa CI + MDE
+	python -m streamrank.eval.ab_sim --a bandit --b balanced --bootstrap 1000
 
 latency:
 	python -m streamrank.eval.latency --requests 2000 --concurrency 16
 
-drift:
-	python -m streamrank.eval.drift --window 1d --report artifacts/drift_report.md
+drift:         ## Phase 5: PSI/KL drift (control + injected shift, two-sided acceptance)
+	python -m streamrank.eval.drift --inject-shift 8 --shift-boost 6
 
 demo:
 	streamlit run demo/app.py
@@ -84,3 +84,6 @@ test:
 
 lint:
 	ruff check src/ tests/
+
+observability: ## render live dashboard panels from Prometheus -> committed figure
+	python -m streamrank.observability.snapshot
