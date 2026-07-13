@@ -15,6 +15,8 @@ jobs:
           cache: pip
       - run: pip install -e ".[dev]"
       - run: ruff check src/ tests/
+      # tests are self-contained (tiny models built in-test, redis-backed tests skip when
+      # unavailable) so they run without the trained artifacts or a live stack
       - run: pytest tests/ -q
 
   build-image:
@@ -23,11 +25,16 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: docker/setup-buildx-action@v3
-      - name: Build API image
+      # Build through the `build` stage only: it validates the Dockerfile + full dependency
+      # install (torch CPU, serving deps) without the trained models, which are gitignored
+      # and reproduced by the training pipeline. CD bakes the runtime image where the
+      # artifacts exist (retag ghcr.io/${{ github.repository_owner }}/streamrank-api on main).
+      - name: Build image (deps stage)
         uses: docker/build-push-action@v6
         with:
           context: .
+          target: build
           push: false
           tags: streamrank-api:ci
-      # CD (Phase 6): on push to main, log in to ghcr.io and set push: true
-      # with tags ghcr.io/${{ github.repository_owner }}/streamrank-api:latest
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

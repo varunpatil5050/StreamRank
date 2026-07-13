@@ -418,3 +418,81 @@ best-fixed `engagement` 1.6031 → contextual ceiling 1.6965.
   59/59 tests total; ruff clean.
 
 **STOP — awaiting human approval for Phase 6 (deployment: K8s + CI/CD + graceful degradation).**
+
+---
+
+## Phase 6 — Deployment: Docker + K8s + CI/CD + Graceful Degradation (2026-07-13)
+
+### Built
+- **Response cache** (was a real gap — the Phase 5 dashboard already queried
+  `cache_hits/misses` but nothing populated them): Redis-backed, 30 s TTL, keyed by model
+  version so a model swap self-invalidates (plan §8.4); `/feedback` invalidates the user's
+  entry so the live-update loop still works. `streamrank_cache_hits/misses_total` counters.
+- **Graceful-degradation demo** (`serving/degradation_demo.py`, `make degradation`): breaks
+  one dependency at a time in-process and asserts the funnel still serves — the fallback
+  ladder executed, not claimed. `artifacts/degradation_demo.md`.
+- **Dockerfile**: multi-stage (deps build → slim runtime), CPU torch, bakes the trained
+  retriever/ranker/bandit + serving data; healthcheck on `/healthz`; faiss deliberately
+  excluded (serving uses the numpy `ExactIndex`, keeping the image OpenMP-clean).
+  `.dockerignore` keeps the ~1 GB raw data out of the build context.
+- **K8s manifests** (Phase-0 stubs made real): image ref → local build with
+  `imagePullPolicy: Never`, `RANKER_RUN=main_mixneg`; kustomize renders 7 resources
+  (namespace, configmap, redis deploy+svc, api deploy+svc, HPA). `make kind-up`.
+- **CI** corrected: builds the Dockerfile's dependency stage (models are gitignored, so the
+  full runtime image bakes at CD where artifacts exist); GHA layer cache.
+- **k6 open-loop load test** (`k8s/load_test.js`, `make load-test`): constant-arrival-rate
+  at 50/150/300 RPS — coordinated-omission-aware (plan §10.4), not closed-loop VUs.
+
+### Headline: graceful degradation (`artifacts/degradation_demo.md`) — all fallbacks hold
+| fault injected | still served? | fallback observed |
+|---|---|---|
+| redis down | yes | redis_unavailable→batch_features |
+| bandit down | yes | reranker=topk-utility |
+| ranker (encoder) down | yes | ranker_error→retrieval_order |
+| retrieval index down | yes | index_error→popularity |
+| unknown user | yes | cold_user→popularity |
+
+Every failure degrades to a lower funnel tier rather than 5xx-ing; probes restart a pod
+only when `/healthz` itself fails.
+
+### Honest notes (what didn't work / surprised us)
+1. **Redis-down was degrading silently** — the demo caught that the funnel served via batch
+   history without flagging it. Now flagged (`redis_unavailable→batch_features`) per plan
+   §8.2's "batch features only, flagged". A demo that found a real gap.
+2. **The build environment's network is genuinely unreliable** and cost the most wall-clock
+   of any phase: brew's homebrew-core clone failed with an RPC error (installed kind/k6 as
+   direct release binaries instead); the Docker image build failed twice — once a torch/
+   polars download stalled to ~50 kB/s and timed out, once a wheel downloaded corrupted and
+   failed pip's hash check after 51 min of retries. Fixes: `PIP_DEFAULT_TIMEOUT=300
+   PIP_RETRIES=10` + splitting the serving-deps install into small independently-cached
+   layers so a corruption only re-fetches one group. Not a project defect — the Dockerfile
+   cleared torch/apt/most deps; the failures were transient network corruption.
+3. **CI can't build the runtime image** (models gitignored) — so CI validates the dependency
+   stage and the runtime image is a CD concern. Honest scoping, documented in the workflow.
+
+### Live deployment + load evidence (the image DID build after the split-layer fix)
+- **Image**: 2.11 GB, container smoke-test serves `/healthz` 200 with retrieval/ranking/
+  bandit healthy and redis/kafka correctly degrading when absent.
+- **kind deployment**: cluster created, image loaded, `kubectl apply -k k8s/` → 7 resources;
+  `deployment "streamrank-api" successfully rolled out`; 2 API pods + Redis all 1/1 Running
+  with passing probes; `/recommend` served through the cluster Service with bandit arm +
+  propensity intact.
+- **k6 open-loop** (`artifacts/load_test.md`): 50→150→300 RPS arrival tiers, **10,003
+  requests, 0 failures, p95 9.22 ms** (6× headroom vs the 60 ms budget at 100× demo load);
+  ≤2 concurrent VUs needed even at 300 RPS. A port-forward-tunneled run was discarded as
+  measuring the tunnel, not the service.
+- **One more real finding**: in-cluster API pods started before Redis and cached the dead
+  connection — served degraded (flagged) until a rollout restart reconnected. The fallback
+  ladder made this a soft failure instead of an outage; production fix = readiness gate or
+  connect-retry loop (writeup note).
+
+### Acceptance criteria — all pass
+- CI green on lint + tests + dependency-stage image build (GHA).
+- `kubectl apply -k` brings services up on kind with passing health checks (demonstrated
+  live, not just rendered).
+- Graceful-degradation fallback ladder demonstrated (all 6 rows served); cache-hit metric
+  wired and exported; k6 load test committed.
+- 60/60 tests pass; ruff clean.
+
+**STOP — awaiting human approval for Phase 7 (ONE benchmarked stretch: LLM cold-start OR
+drift-triggered retrain).**

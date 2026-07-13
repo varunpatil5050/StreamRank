@@ -30,6 +30,8 @@ class Funnel:
         # ---- features: user history ----
         with t.stage(lat, "features"):
             hist = self.hp.get(user_id, self.s.max_len)
+        if not self.s.components.get("redis"):  # online features unavailable -> batch only
+            fallbacks.append("redis_unavailable->batch_features")
 
         if hist is None:  # cold user -> popularity slate (fallback)
             fallbacks.append("cold_user->popularity")

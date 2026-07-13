@@ -1,0 +1,31 @@
+# keep the build context small — the Dockerfile copies only the specific processed
+# artifacts + models it needs; everything heavy or irrelevant is excluded here
+.git
+.venv
+__pycache__
+**/__pycache__
+*.pyc
+.pytest_cache
+.ruff_cache
+mlruns
+mlflow*.db
+data/raw
+data/processed/interactions.parquet
+data/processed/train.parquet
+data/processed/val.parquet
+data/processed/test.parquet
+data/processed/small_matrix.parquet
+data/processed/retrieval/sequences.npz
+data/processed/retrieval/examples.npz
+data/processed/ranking/examples.npz
+models/bandit/precompute.npz
+models/retrieval/r1a
+models/retrieval/r1b
+models/retrieval/r2
+models/ranking/main
+models/ranking/k1_mean
+models/ranking/k3_bce_only
+artifacts
+demo
+tests
+notebooks

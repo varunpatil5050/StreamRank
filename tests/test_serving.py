@@ -59,6 +59,24 @@ def test_torchscript_encoder_head_roundtrip(cfg, tmp_path):
     assert torch.allclose(q1, q2, atol=1e-5)
 
 
+def test_cache_key_includes_model_version():
+    """Cache key must carry model version so a model swap self-invalidates (plan §8.4)."""
+    from streamrank.serving.app import _cache_key
+
+    class S1:
+        space_id = "twotower-d64"
+        rank_meta = {"run": "main_mixneg"}
+
+    class S2:
+        space_id = "twotower-d64"
+        rank_meta = {"run": "main"}      # different ranker version
+
+    k1 = _cache_key(S1(), 42, 10)
+    assert k1 == "cache:rec:42:10:twotower-d64:main_mixneg"
+    assert _cache_key(S2(), 42, 10) != k1          # version change -> different key
+    assert _cache_key(S1(), 42, 5) != k1           # k is part of the key
+
+
 def test_exact_index_matches_bruteforce():
     from streamrank.serving.state import ExactIndex
 
@@ -132,7 +150,8 @@ def test_funnel_response_contract(cfg, tmp_path, monkeypatch):
     assert all({"item_id", "score"} <= set(it) for it in resp["items"])
     for stage in ("features", "retrieve", "rank", "rerank", "total"):
         assert stage in resp["stage_latencies_ms"]
-    assert resp["policy"]["fallbacks"] == []  # known user, no fallback
+    # fake has redis off -> the only expected fallback is batch-features (no ranker/index errors)
+    assert resp["policy"]["fallbacks"] == ["redis_unavailable->batch_features"]
 
 
 def test_funnel_bandit_rerank_logs_propensity(cfg):

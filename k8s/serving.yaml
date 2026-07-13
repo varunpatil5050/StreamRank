@@ -18,9 +18,14 @@ spec:
     spec:
       containers:
         - name: api
-          image: ghcr.io/OWNER/streamrank-api:latest  # set OWNER; pushed by CD on main
+          # local kind: `kind load docker-image streamrank-api:local`; Never = use the
+          # loaded image, don't pull. CD retags to ghcr.io/<owner>/streamrank-api on main.
+          image: streamrank-api:local
+          imagePullPolicy: Never
           ports:
             - containerPort: 8000
+          env:
+            - { name: RANKER_RUN, value: main_mixneg }
           envFrom:
             - configMapRef: { name: streamrank-config }
           resources:

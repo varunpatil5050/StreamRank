@@ -87,3 +87,21 @@ lint:
 
 observability: ## render live dashboard panels from Prometheus -> committed figure
 	python -m streamrank.observability.snapshot
+
+degradation:   ## Phase 6: fault-inject each dependency, assert fallback ladder holds
+	python -m streamrank.serving.degradation_demo
+
+image:         ## build the serving Docker image (bakes trained models)
+	docker build -t streamrank-api:local .
+
+kind-up:       ## create a kind cluster, load the image, apply manifests
+	kind create cluster --name streamrank || true
+	kind load docker-image streamrank-api:local --name streamrank
+	kubectl apply -k k8s/
+	kubectl -n streamrank rollout status deploy/streamrank-api --timeout=120s
+
+kind-down:
+	kind delete cluster --name streamrank
+
+load-test:     ## k6 open-loop load test (coordinated-omission-aware)
+	k6 run -e BASE=http://localhost:8000 k8s/load_test.js
