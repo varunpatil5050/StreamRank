@@ -14,7 +14,13 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from fastapi.responses import PlainTextResponse
-from prometheus_client import CONTENT_TYPE_LATEST, Counter, Histogram, generate_latest
+from prometheus_client import (
+    CONTENT_TYPE_LATEST,
+    Counter,
+    Gauge,
+    Histogram,
+    generate_latest,
+)
 from pydantic import BaseModel, Field
 
 from streamrank.serving.funnel import Funnel
@@ -32,6 +38,8 @@ FALLBACKS = Counter("streamrank_fallback_total", "funnel fallbacks", ["stage"])
 BANDIT_ARM = Counter("streamrank_bandit_arm_total", "bandit arm selections", ["arm"])
 CACHE_HITS = Counter("streamrank_cache_hits_total", "cache hits", ["cache"])
 CACHE_MISSES = Counter("streamrank_cache_misses_total", "cache misses", ["cache"])
+MODEL_VERSION = Gauge("streamrank_model_version", "loaded model versions (info gauge)",
+                      ["component", "version"])
 
 CACHE_TTL_S = 30
 
@@ -64,6 +72,10 @@ async def lifespan(app: FastAPI):
     app.state.state = ServingState(ranker_run=ranker)
     app.state.history = HistoryProvider(app.state.state)
     app.state.funnel = Funnel(app.state.state, app.state.history)
+    MODEL_VERSION.labels(component="retriever", version=app.state.state.space_id).set(1)
+    MODEL_VERSION.labels(component="ranker", version=ranker).set(1)
+    if app.state.state.components.get("bandit"):
+        MODEL_VERSION.labels(component="bandit", version="linucb-eps0.1").set(1)
     yield
 
 

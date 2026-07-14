@@ -77,6 +77,9 @@ components:
       type: object
       required: [items, stage_latencies_ms, policy]
       properties:
+        cached:
+          type: boolean
+          description: true when served from the 30s response cache (model-version-keyed)
         items:
           type: array
           items:
@@ -103,6 +106,10 @@ components:
             ranker: { type: string, example: seqrank@v5 }
             reranker: { type: string, example: multiobj+linucb-eps0.1 }
             bandit_arm: { type: string, example: balanced }
+            propensity:
+              type: number
+              description: logging probability of bandit_arm (ε/K + (1−ε)·1[greedy]) —
+                the field that makes online off-policy evaluation possible
             fallbacks: { type: array, items: { type: string }, description: non-empty when degraded }
 
     FeedbackEvent:

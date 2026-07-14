@@ -543,3 +543,50 @@ serving verified to load the registered challenger.
 
 **PROJECT COMPLETE: Phases 0–7 all shipped, every phase gated, every number baselined.
 Remaining editorial work: README.md (Room 1) + WRITEUP.md (Room 2) polish.**
+
+---
+
+## Pre-push full-codebase audit (2026-07-14)
+
+Systematic review before publication: plan-vs-reality, connectivity, orphan detection,
+live functional verification.
+
+### Verified clean
+- All **52 modules import**; **zero orphans** (every module reachable from a Makefile
+  entrypoint, the API, tests, or another module); all 22 make-target modules resolve.
+- Git tree clean, 121 tracked files, no accidental large files; compose/kustomize/CI/
+  OpenAPI/Avro/Grafana-JSON/registry all parse valid.
+- Plan §10.2 artifacts complete (cold_start_benchmark.md N/A — that is the P7a path,
+  P7b was chosen and shipped).
+- Live: healthz all-true on the REGISTERED model; degradation ladder 6/6; latency P95
+  3.17 ms; 63/63 tests; ruff clean.
+
+### Found and fixed in this audit
+1. **Contract drift**: serving added `cached` (response) and `propensity` (policy) that
+   the OpenAPI schema didn't document → schema updated; live response now matches the
+   contract with zero undocumented fields (verified programmatically).
+2. **Dead Grafana panel**: panel 8 queried `streamrank_kafka_consumer_lag`, which nothing
+   exports → replaced with cache hits/misses rate (backed by real series).
+3. **`streamrank_model_version` info gauge** (plan §9.1) implemented — retriever/ranker/
+   bandit versions now visible in Prometheus (and it shows the registered
+   `retrain_20260714` serving).
+
+### Known plan deviations, kept deliberately (each documented)
+- **Training–serving skew job (§8.3 / P5 DoD)**: designed, not built — WRITEUP §9 #5.
+  The one P5 acceptance line not delivered; stated rather than quietly dropped.
+- **Kafka-down disk buffer for decision logs (§8.2)**: `recs.served` logging is
+  best-effort (drops on error); `/feedback` has the Redis fallback instead. At this
+  scale, losing decision-log records during a Kafka outage is acceptable; a durable
+  buffer is a production hardening item.
+- **Hot model swap via `/admin/reload` (§8.4)**: the registry `SERVING` pointer is
+  consumed at process start; a swap is a restart (K8s rolling update does this
+  natively). Double-buffered in-process reload not built.
+- **`feature_read_seconds` / `kafka_buffer_depth` / `skew_disagreement_ratio` metrics**:
+  first is redundant with `request_duration{stage="features"}`; the others belong to the
+  unbuilt items above.
+- **Postgres interactions/experiments tables**: schema applied per P0 acceptance, but the
+  pipeline's working store is parquet and MLflow uses its own database — the tables are
+  contract-only. Honest status: schema exists, unused by the pipeline.
+
+Verdict: no broken code, no orphans, no bogus files; contract, dashboard, and metrics
+now match reality; remaining gaps are named engineering debt, not silent holes.

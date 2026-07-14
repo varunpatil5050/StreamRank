@@ -57,10 +57,13 @@
       "targets": [{ "expr": "sum(rate(streamrank_cache_hits_total[5m])) / (sum(rate(streamrank_cache_hits_total[5m])) + sum(rate(streamrank_cache_misses_total[5m])))" }]
     },
     {
-      "id": 8, "title": "Kafka consumer lag", "type": "timeseries",
+      "id": 8, "title": "Response cache: hits vs misses (req/s)", "type": "timeseries",
       "gridPos": { "h": 7, "w": 6, "x": 18, "y": 14 },
       "datasource": { "type": "prometheus", "uid": "streamrank-prom" },
-      "targets": [{ "expr": "streamrank_kafka_consumer_lag", "legendFormat": "{{topic}}" }]
+      "targets": [
+        { "expr": "sum(rate(streamrank_cache_hits_total[5m]))", "legendFormat": "hits" },
+        { "expr": "sum(rate(streamrank_cache_misses_total[5m]))", "legendFormat": "misses" }
+      ]
     }
   ]
 }
