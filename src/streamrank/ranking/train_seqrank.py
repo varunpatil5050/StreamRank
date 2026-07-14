@@ -230,6 +230,15 @@ def main() -> None:
     ap.add_argument("--run-name", required=True)
     ap.add_argument("--encoder", choices=["transformer", "mean"], default="transformer")
     ap.add_argument("--lambda-ce", type=float, default=None)
+    ap.add_argument("--window", choices=["train", "trainval"], default="train",
+                    help="training window. `trainval` = the fresher window for scheduled/"
+                         "drift-triggered retrains (Phase 7); histories and examples both "
+                         "come from the selected window's flat arrays")
+    ap.add_argument("--fixed-epochs", type=int, default=0,
+                    help="train exactly N passes with NO early-stop/val eval. Required for "
+                         "--window trainval, where val is inside the training data: early-"
+                         "stopping on it would be self-selection, and touching test would "
+                         "leak the retrain gate. Use the incumbent's converged budget.")
     ap.add_argument("--mixed-negatives", type=float, default=0.0,
                     help="fraction of each batch re-itemed to a RANDOM catalog item with "
                          "label 0. Rankers trained only on logged impressions are "
@@ -248,6 +257,11 @@ def main() -> None:
     dev = device()
     fdir = Path(cfg["paths"]["features_dir"])
     seqs, ex, item_table, user_table, aff, meta = load_all(fdir)
+    if args.window == "trainval":
+        if not args.fixed_epochs:
+            raise SystemExit("--window trainval requires --fixed-epochs (val is inside "
+                             "the training window; early-stopping on it is self-selection)")
+        ex = dict(np.load(fdir / "examples_trainval.npz").items())
     n_items, n_cats = meta["n_items_space"], meta["n_cats"]
     dt_edges = np.asarray(cfg["buckets"]["dt_edges"])
     max_h = cfg["model"]["max_len"]
@@ -259,11 +273,13 @@ def main() -> None:
     item_side = ItemSide(item_table, n_items, dev)
 
     proc = processed_dir(dcfg)
-    val_df = pl.read_parquet(proc / "val.parquet")
-    val_imps = sample_eval_impressions(
-        val_df, cfg["train"]["val_users"], cfg["train"]["val_cap_per_user"],
-        cfg["eval"]["min_impressions"], cfg["seed"],
-    )
+    val_imps = None
+    if not args.fixed_epochs:
+        val_df = pl.read_parquet(proc / "val.parquet")
+        val_imps = sample_eval_impressions(
+            val_df, cfg["train"]["val_users"], cfg["train"]["val_cap_per_user"],
+            cfg["eval"]["min_impressions"], cfg["seed"],
+        )
 
     from streamrank.tracking import tracking_run
 
@@ -284,7 +300,7 @@ def main() -> None:
 
     def make_batch(idx):
         it, wb, dtb, lens = gather_history(
-            seqs, "train", ex["hist_start"][idx], ex["hist_end"][idx],
+            seqs, args.window, ex["hist_start"][idx], ex["hist_end"][idx],
             ex["ts"][idx], max_h, model.encoder.pad_idx, dt_edges,
         )
         u = model.encoder(
@@ -315,7 +331,8 @@ def main() -> None:
         return el, ql, engaged, qwb
 
     n_per_pass = min(cfg["train"].get("samples_per_epoch", n_ex), n_ex)
-    for epoch in range(cfg["train"]["max_epochs"]):
+    n_epochs = args.fixed_epochs or cfg["train"]["max_epochs"]
+    for epoch in range(n_epochs):
         model.train()
         order = rng.permutation(n_ex)[:n_per_pass]  # fresh sample each pass (see config)
         t0, steps = time.time(), 0
@@ -345,6 +362,19 @@ def main() -> None:
         gcos = (grad_cosine_probe(model, make_batch, probe_idx, dev)
                 if lam_c > 0 else float("nan"))
 
+        if args.fixed_epochs:
+            # fixed-budget retrain: no val eval, no early stop (see --fixed-epochs help)
+            history.append({"epoch": epoch, "loss": float(loss_accum) / max(steps, 1),
+                            "grad_cos": gcos, "secs": time.time() - t0})
+            print(json.dumps(history[-1]))
+            mlf.log_metrics({"train_loss": history[-1]["loss"],
+                             "grad_cos": 0.0 if np.isnan(gcos) else gcos}, step=epoch)
+            best_state = {k: v.detach().cpu().clone()
+                          for k, v in model.state_dict().items()}
+            if args.max_steps:
+                break
+            continue
+
         model.eval()
         el, ql = score_impressions(model, seqs, "full", val_imps, item_side, aff, cfg, dev)
         # epoch selection on p_engage scores (α/β sweep comes after training)
@@ -371,21 +401,27 @@ def main() -> None:
     model.load_state_dict(best_state)
     model.eval()
 
-    # (α, β) sweep on val NDCG@10 over fused utility
-    el, ql = score_impressions(model, seqs, "full", val_imps, item_side, aff, cfg, dev)
-    best_ab, best_ab_ndcg = (1.0, 0.0), -1.0
-    qw_mid = (np.arange(cfg["model"]["qw_buckets"]) + 0.5) / cfg["model"]["qw_buckets"]
-    p = 1 / (1 + np.exp(-el))
-    ew = (np.exp(ql - ql.max(axis=1, keepdims=True))
-          / np.exp(ql - ql.max(axis=1, keepdims=True)).sum(axis=1, keepdims=True) @ qw_mid)
-    sweep = {}
-    for a in cfg["loss"]["alpha_beta_grid"]["alphas"]:
-        for b in cfg["loss"]["alpha_beta_grid"]["betas"]:
-            nd = ndcg_by_user(val_imps, a * p + b * ew, 10)
-            sweep[f"a{a}_b{b}"] = nd
-            if nd > best_ab_ndcg:
-                best_ab_ndcg, best_ab = nd, (a, b)
-    print(f"alpha/beta sweep: {sweep} -> best {best_ab} ndcg {best_ab_ndcg:.4f}")
+    if args.fixed_epochs:
+        # fixed-budget retrain: no val available -> inherit the incumbent's fusion weights
+        # (the swept optimum was (1.0, 0.0); a challenger sweeping on its own training data
+        # would be self-selection)
+        best_ab, best_ndcg, sweep = (1.0, 0.0), float("nan"), {}
+    else:
+        # (α, β) sweep on val NDCG@10 over fused utility
+        el, ql = score_impressions(model, seqs, "full", val_imps, item_side, aff, cfg, dev)
+        best_ab, best_ab_ndcg = (1.0, 0.0), -1.0
+        qw_mid = (np.arange(cfg["model"]["qw_buckets"]) + 0.5) / cfg["model"]["qw_buckets"]
+        p = 1 / (1 + np.exp(-el))
+        ew = (np.exp(ql - ql.max(axis=1, keepdims=True))
+              / np.exp(ql - ql.max(axis=1, keepdims=True)).sum(axis=1, keepdims=True) @ qw_mid)
+        sweep = {}
+        for a in cfg["loss"]["alpha_beta_grid"]["alphas"]:
+            for b in cfg["loss"]["alpha_beta_grid"]["betas"]:
+                nd = ndcg_by_user(val_imps, a * p + b * ew, 10)
+                sweep[f"a{a}_b{b}"] = nd
+                if nd > best_ab_ndcg:
+                    best_ab_ndcg, best_ab = nd, (a, b)
+        print(f"alpha/beta sweep: {sweep} -> best {best_ab} ndcg {best_ab_ndcg:.4f}")
 
     run_dir = Path(cfg["paths"]["models_dir"]) / args.run_name
     run_dir.mkdir(parents=True, exist_ok=True)
@@ -411,16 +447,20 @@ def main() -> None:
                    torch.zeros(2, N_SCALARS))
         torch.jit.trace(cpu_model.head, head_ex, check_trace=False).save(
             str(run_dir / "head.ts"))
+    fixed = bool(args.fixed_epochs)
     (run_dir / "meta.json").write_text(json.dumps({
         "run": args.run_name, "encoder": args.encoder, "lambda_ce": lam_c,
         "mixed_negatives": args.mixed_negatives,
-        "params": n_params, "best_val_ndcg10": best_ndcg, "alpha_beta": best_ab,
+        "window": args.window, "fixed_epochs": args.fixed_epochs,
+        "params": n_params, "best_val_ndcg10": None if fixed else best_ndcg,
+        "alpha_beta": best_ab,
         "ab_sweep": sweep, "epochs": history, "n_items": n_items, "n_cats": n_cats,
     }, indent=2))
-    mlf.log_metric("best_val_ndcg10", best_ndcg)
+    if not fixed:
+        mlf.log_metric("best_val_ndcg10", best_ndcg)
     cm.__exit__(None, None, None)
-    print(f"DONE {args.run_name}: best val NDCG@10 = {best_ndcg:.4f}, "
-          f"alpha/beta = {best_ab} -> {run_dir}")
+    tag = "fixed-budget (no val)" if fixed else f"best val NDCG@10 = {best_ndcg:.4f}"
+    print(f"DONE {args.run_name}: {tag}, alpha/beta = {best_ab} -> {run_dir}")
 
 
 if __name__ == "__main__":

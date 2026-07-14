@@ -496,3 +496,50 @@ only when `/healthz` itself fails.
 
 **STOP — awaiting human approval for Phase 7 (ONE benchmarked stretch: LLM cold-start OR
 drift-triggered retrain).**
+
+---
+
+## Phase 7 — Drift-Triggered Retrain with Validation Gate (2026-07-14) — PROJECT COMPLETE
+
+### Built (stretch 7b — chosen over LLM cold-start: pure reuse of proven parts, no new
+### dependencies on this session's unreliable network; the honest "autonomous ops")
+- **Retrain plumbing**: `features.py` now also emits `examples_trainval.npz` (fresher-window
+  examples; q_w labels stay TRAIN-fit so label semantics remain comparable);
+  `train_seqrank.py --window trainval --fixed-epochs N` — fixed-budget retrain with NO
+  early stop (val is inside the window; touching test would leak the gate) and inherited
+  fusion weights (sweeping on your own training data is self-selection).
+- **Gate orchestrator** (`ops/retrain_gate.py`, `make retrain-gate`): drift alert →
+  retrain challenger → ONE-shot eval on the untouched test window (protocol identical to
+  the committed benchmark) → **register only on strict wins on BOTH NDCG@10 and AUC**
+  (a tie keeps the incumbent — churn without measured gain is free regression risk) →
+  append-only `registry.json` + `SERVING` pointer (what a CD step reads for `RANKER_RUN`).
+
+### Headline (`artifacts/retrain_gate.md`): the gate ran end-to-end and REGISTERED
+| metric (test) | incumbent `main_mixneg` | challenger (trainval retrain) | Δ |
+|---|---|---|---|
+| AUC | 0.6209 | **0.7272** | +0.1063 |
+| NDCG@10 | 0.5938 | **0.6561** | +0.0623 |
+| wNDCG@10 | 0.5075 | 0.5532 | +0.0458 |
+| MRR@10 | 0.7821 | 0.8132 | +0.0311 |
+
+**+10.6 AUC points from retraining on the fresher window** — the Phase 0 finding (extreme
+catalog churn; all-time popularity is anti-signal) closing the loop as a measured ops
+result: in this domain, model freshness is worth more than a design-cycle of architecture
+work. Incumbent numbers match the committed benchmark row exactly (protocol consistency);
+serving verified to load the registered challenger.
+
+### Honest notes
+1. The **trigger** uses the injected-shift alert (PSI 0.278 vs control 0.018); its
+   two-sided validity was proven in Phase 5. Real control-window drift stays sub-warn.
+2. **One-shot test usage**: the gate evaluates each model on test exactly once, no adaptive
+   re-runs. The +10.6 AUC is large enough that gate-gaming concerns don't bite here, and the
+   design forbids them anyway.
+3. No LLM in the loop — the entire "autonomous" pipeline is deterministic measurement
+   (MASTER_SPEC rule 5, kept to the end).
+
+### Acceptance criteria — all pass
+- Committed before/after benchmark table vs a real baseline (the incumbent), with the
+  decision recorded in an auditable registry. 63/63 tests (gate logic pinned); ruff clean.
+
+**PROJECT COMPLETE: Phases 0–7 all shipped, every phase gated, every number baselined.
+Remaining editorial work: README.md (Room 1) + WRITEUP.md (Room 2) polish.**

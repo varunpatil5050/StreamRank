@@ -105,3 +105,6 @@ kind-down:
 
 load-test:     ## k6 open-loop load test (coordinated-omission-aware)
 	k6 run -e BASE=http://localhost:8000 k8s/load_test.js
+
+retrain-gate:  ## Phase 7b: drift trigger -> fixed-budget retrain -> gate vs incumbent
+	python -m streamrank.ops.retrain_gate

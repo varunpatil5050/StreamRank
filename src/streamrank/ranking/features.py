@@ -145,6 +145,15 @@ def main() -> None:
                   for k in ["train_users", "train_offsets", "train_items", "train_wb", "train_ts"]}
     ex = build_examples(train_flat, train_sorted, rcfg["model"]["qw_buckets"])
 
+    # trainval examples for scheduled/drift-triggered retrains (Phase 7): same construction
+    # over the fresher window; q_w labels remain TRAIN-fit CDFs (no refit — label semantics
+    # stay comparable between incumbent and challenger)
+    tv_sorted = pl.concat([train, val]).sort(["user_id", "ts"])
+    tv_flat = {k.removeprefix("trainval_"): views[k]
+               for k in ["trainval_users", "trainval_offsets", "trainval_items",
+                         "trainval_wb", "trainval_ts"]}
+    ex_tv = build_examples(tv_flat, tv_sorted, rcfg["model"]["qw_buckets"])
+
     item_table, user_table = build_tables(
         train, pl.concat([train, val, test]), retrieval_items
     )
@@ -154,12 +163,14 @@ def main() -> None:
 
     np.savez_compressed(out / "sequences.npz", **views)
     np.savez_compressed(out / "examples.npz", **ex)
+    np.savez_compressed(out / "examples_trainval.npz", **ex_tv)
     item_table.write_parquet(out / "item_table.parquet")
     user_table.write_parquet(out / "user_table.parquet")
     np.save(out / "cat_affinity.npy", aff)
 
     meta = {
         "n_examples": int(len(ex["item"])),
+        "n_examples_trainval": int(len(ex_tv["item"])),
         "pos_rate": float(ex["engaged"].mean()),
         "n_items_space": int(item_table["item_id"].max()) + 1,
         "n_users_space": n_users,
